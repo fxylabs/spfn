@@ -17,7 +17,7 @@
  */
 
 import { CSRF_HEADER, csrfHeaderValue, documentCookieEntries } from '@spfn/core/nextjs';
-import { isSafeReturnPath, toSafeReturnPath } from '../../lib/return-path';
+import { pagePathOf, toSafeReturnPath } from '../../lib/return-path';
 import {
     OAUTH_ERROR_MESSAGES,
     callbackQueryReason,
@@ -123,21 +123,12 @@ export function readCallbackInput(search: string): CallbackInput
 }
 
 /**
- * A configured page, reduced to its path and query.
- *
- * Resolved against a placeholder origin, so whatever the value holds — a full
- * URL, a protocol-relative `//host` — what comes out stays on this origin. A
- * pathname can still begin with `//` after normalisation (`/.//host`), which a
- * second parse reads as another host, so the result must pass `isSafeReturnPath`
- * or the default confirm page is used. So is a value that names only a host
- * (`/\host`, whose path is `/`): it names no page.
+ * A configured page, reduced to its path and query (`pagePathOf`), or the
+ * default confirm page when the value names no page on this origin.
  */
 export function toSameOriginPath(value: string): string
 {
-    const target = new URL(value, 'http://confirm.invalid');
-    const path = `${target.pathname}${target.search}`;
-
-    return path !== '/' && isSafeReturnPath(path) ? path : DEFAULT_MFA_CONFIRM_PATH;
+    return pagePathOf(value) ?? DEFAULT_MFA_CONFIRM_PATH;
 }
 
 /**

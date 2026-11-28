@@ -27,6 +27,7 @@ import {
     denyDeviceLink,
     cancelDeviceLink,
     pollDeviceLink,
+    getDeviceLinkTerminal,
     logout,
     rotateKey,
     listKeys,
@@ -161,6 +162,7 @@ const authRoutes = {
     denyDeviceLink,
     cancelDeviceLink,
     pollDeviceLink,
+    getDeviceLinkTerminal,
     // Passkey routes (WebAuthn)
     passkeyRegisterOptions,
     passkeyRegisterVerify,

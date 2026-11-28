@@ -68,6 +68,7 @@ const ALLOWED_SECRET_KEYS: Record<string, string> = {
     'startDeviceAuthWeb:.deviceCode': 'RFC 8628: the device that started the flow polls with its device code',
     'startDeviceAuthWeb:.userCode': 'RFC 8628: the device shows the user code for the person to enter elsewhere',
     'issueDeviceLink:.userCode': 'the signed-in device shows the code the new device enters',
+    'getDeviceLinkTerminal:.pageUrl': 'the app\'s terminal page, built on its configured URL; carries no credential',
     'redeemDeviceLink:.deviceCode': 'the redeeming device polls with it; it proved the user code to get it',
     'redeemDeviceLinkWeb:.deviceCode': 'the redeeming device polls with it; it proved the user code to get it',
     'createOAuth2AuthorizationCode:.code': 'RFC 6749: the authorization code, to the signed-in user who just consented, for the client',
