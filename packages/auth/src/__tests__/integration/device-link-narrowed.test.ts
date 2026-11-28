@@ -33,8 +33,9 @@
  * | C1 | an application profile reporting the issuing key's id issues and confirms; its window opened 9 minutes ago, the key's own at enrolment | the copy the profile's record; issuance 2 minutes later 403 | the key's later window carried over one the confirming profile never opened |
  * | C2 | as C1, the key having no record and the profile a fresh one | the copy the profile's record; issuance 200 | a profile's proven step-up carried over as none |
  * | C3 | the key issues with its window 9 minutes old; the profile reporting its id steps up and confirms | the copy the profile's record; issuance 2 minutes later 200 | the issuing credential's record copied instead of the confirming one's |
+ * | C4 | as C2, the link ordinary | `approver_profile` null | an ordinary link recording a profile nothing will copy from |
  *
- * In C1 to C3 an application profile reports the issuing key's id, so it
+ * In C1 to C4 an application profile reports the issuing key's id, so it
  * answers that key's links as the key does, under a step-up record of its own.
  *
  * The window is moved by ageing the issuer's verification, or by a fake
@@ -734,6 +735,18 @@ describe.skipIf(!dbAvailable)('a device link narrowed to ops tokens (#524)', () 
         clockForward(2 * 60_000);
 
         expect((await issueOpsToken(sessionFor(keyPair))).status).toBe(200);
+    });
+
+    it('A-C4: a profile that stepped up confirms an ordinary link — the link records no approver', async () =>
+    {
+        const device = await signIn();
+        const secret = await enrol(device);
+        expect((await asProfile('/_auth/mfa/step-up', { code: codeFor(secret, 1) }, device)).status).toBe(204);
+
+        const issued = await issue(device, {});
+        await collectConfirmedByProfile(device, issued);
+
+        expect((await readLink(issued.linkId)).approverProfile).toBeNull();
     });
 
     it('A-S1: keyLifetimeMillis without reach is 400 and writes no link', async () =>
