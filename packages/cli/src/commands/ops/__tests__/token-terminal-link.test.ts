@@ -312,6 +312,8 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
     it.each([
         { answer: 'no reach (an older server)', echo: { reach: undefined, keyLifetimeMillis: undefined } },
         { answer: 'a lifetime above the page\'s maximum', echo: { reach: 'opsTokens', keyLifetimeMillis: LIFETIME + 1 } },
+        { answer: 'a lifetime but no reach', echo: { reach: undefined, keyLifetimeMillis: LIFETIME } },
+        { answer: 'a lifetime of 0', echo: { reach: 'opsTokens', keyLifetimeMillis: 0 } },
     ])('K5: redeem with $answer shows no number and never polls', async ({ echo }) =>
     {
         routes['POST /_auth/device/link/redeem'] = () => json({
@@ -393,6 +395,30 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
             'exit',
         ]);
         expect(printed()).toContain('press Refuse there');
+    });
+
+    it('K8: Ctrl-C while waiting between polls exits at once, without waiting out the interval', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () => json({ status: 'pending', intervalMillis: 5000 });
+
+        const run = issue();
+        while (vi.getTimerCount() === 0)
+        {
+            await vi.advanceTimersByTimeAsync(0);
+        }
+        process.emit('SIGINT');
+
+        await expect(run).rejects.toThrow('process.exit');
+        expect(exitCode).toBe(130);
+        expect(Date.now()).toBe(NOW);
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            'POST /_auth/device/link/poll',
+            'exit',
+        ]);
     });
 
     it('K8: Ctrl-C after collection signs the key out, then exits 130', async () =>
@@ -510,9 +536,11 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         { setting: 'Linux without a display', env: {}, extra: [] },
         { setting: 'an SSH session', env: { DISPLAY: ':0', SSH_CONNECTION: '10.0.0.1 22 10.0.0.2 22' }, extra: [] },
         { setting: '--no-browser', env: { DISPLAY: ':0' }, extra: ['--no-browser'] },
-    ])('K10: $setting announces the page and opens no browser', async ({ env, extra }) =>
+        { setting: 'stdout that is not a terminal', env: { DISPLAY: ':0' }, extra: [], stdoutTTY: false },
+    ])('K10: $setting announces the page and opens no browser', async ({ env, extra, stdoutTTY }) =>
     {
         Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+        Object.defineProperty(process.stdout, 'isTTY', { value: stdoutTTY ?? true, configurable: true });
         for (const [name, value] of Object.entries(env))
         {
             vi.stubEnv(name, value);
@@ -602,6 +630,7 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
 
     it.each([
         { answer: 'no maximum lifetime', maxKeyLifetimeMillis: undefined },
+        { answer: 'a maximum lifetime of 0', maxKeyLifetimeMillis: 0 },
     ])('K14: an offer with $answer stops before any code is read, and says what to check', async ({ maxKeyLifetimeMillis }) =>
     {
         routes['GET /_auth/device/link/terminal'] = () => json({
