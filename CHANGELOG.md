@@ -34,8 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   narrows. New exports from `@spfn/auth/server`: `DeviceLinkNarrowing`, `DeviceLinkNarrowingEcho`,
   `DeviceLinkMatch`, `DeviceLinkRedeemDoor`; `issueDeviceLinkService` takes an optional third
   argument (`narrowing`), `redeemDeviceLinkService` an optional second (`door`). Mobile contract
-  0.15.0 → 0.15.1: `RedeemDeviceLinkResponse.reach?` and `keyLifetimeMillis?`,
-  `PollDeviceAuthResponse.keyReach?`, the `KeyReach` enum and `deviceLink.narrowingRule`.
+  **0.16.0** (supported range `>=0.16.0 <0.17.0`): `RedeemDeviceLinkResponse.reach?` and
+  `keyLifetimeMillis?`, `PollDeviceAuthResponse.keyReach?`, the `KeyReach` enum and
+  `deviceLink.narrowingRule` — fields the server sends, so a minor by 0.11.0's rule. **BREAKING
+  (mobile contract consumers):** a mobile client generated against 0.15.x is refused
+  `CONTRACT_UNSUPPORTED` (409) by a server on this release until it is regenerated against 0.16.0.
+  **Migrate:** regenerate the client against 0.16.0 and ship it before, or with, the server.
 - **@spfn/auth: a key may be held to a reach, and admission enforces it (#524).** Every key a
   device got from another device was the whole account for 90 days, and admission had no idea of
   a key's reach: no door could hand out less. A key may now be narrowed —

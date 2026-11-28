@@ -511,31 +511,34 @@ import { CLIENT_IDENTITY_HEADERS, CLIENT_KINDS, SERVER_CONTRACT_HEADERS } from '
  * A minor, by 0.11.0's rule: an optional field the server sends is a new
  * declared field every generated decoder meets, so the range moves with it.
  *
- * 0.15.1 declares what a narrowed device link answers (#524). A signed-in
+ * 0.16.0 declares what a narrowed device link answers (#524). A signed-in
  * issuer may hold the key its link lets in to a reach — a terminal's key, for
  * ops tokens only, living at most the step-up window — and then
  * `RedeemDeviceLinkResponse` carries `reach` and `keyLifetimeMillis`, and the
  * approved `PollDeviceAuthResponse` carries `keyReach` with
- * `keyExpiresAtMillis`; `KeyReach` is the enum of the reaches. All three are
- * absent on every ordinary link and on device-code login, which never narrows,
- * so a phone redeeming an ordinary link reads byte for byte what it read in
- * 0.15.0. A patch rather than 0.11.0's minor, by the design this change
- * implements (d175c, #524): the fields appear only on a link whose issuer
- * narrowed it for a terminal, which is not the device this contract's
- * consumer is. `deviceLink.narrowingRule` states the pairing.
+ * `keyExpiresAtMillis`; `KeyReach` is the enum of the reaches, and
+ * `deviceLink.narrowingRule` states the pairing. All three fields are absent on
+ * every ordinary link and on device-code login, which never narrows.
+ *
+ * A minor, by 0.11.0's rule: an optional field the server sends is a new
+ * declared field every generated decoder meets, so the range moves with it. A
+ * client generated against 0.15.x is refused `CONTRACT_UNSUPPORTED` until it
+ * is regenerated against 0.16.0.
  */
-export const CONTRACT_VERSION = '0.15.1';
+export const CONTRACT_VERSION = '0.16.0';
 export const CONTRACT_MAJOR = 0;
 export const CONTRACT_NAME = 'spfn-mobile-contract';
 
 /**
- * Under 0.x the minor carries breaking changes, so the range stops at 0.13.0.
+ * Under 0.x the minor carries breaking changes, so the range is the current
+ * minor: from its `.0` up to the next minor.
  *
  * 0.13.0 moves the floor for the strongest form of the reason: fields a 0.12.x
  * consumer decodes as required became optional, so that consumer would reject a
- * 202 sign-in outright. A patch leaves the floor where it is; 0.10.1 did.
+ * 202 sign-in outright. 0.14.0, 0.15.0 and 0.16.0 move it on 0.11.0's rule:
+ * fields the server sends. A patch leaves the floor where it is; 0.10.1 did.
  */
-export const CONTRACT_SUPPORTED_RANGE = '>=0.15.0 <0.16.0';
+export const CONTRACT_SUPPORTED_RANGE = '>=0.16.0 <0.17.0';
 
 /** What spfn-mobile's validator expects an upstream-exported bundle to name. */
 export const EXPORT_ORIGIN = 'spfn-primitives-ci-export';

@@ -1734,9 +1734,9 @@ describe('declared proof rules match the implementation', () =>
         replayWindowMillis: number;
     };
 
-    it('the contract line is the revision that declares a narrowed device link\'s answers (0.15.1, after the required password change\'s 0.15.0)', () =>
+    it('the contract line is the revision that declares a narrowed device link\'s answers (0.16.0, after the required password change\'s 0.15.0)', () =>
     {
-        expect(bundle.contractVersion).toBe('0.15.1');
+        expect(bundle.contractVersion).toBe('0.16.0');
     });
 
     it('the supported range floor is the current minor, as the 0.x rule has it', () =>
@@ -1748,8 +1748,8 @@ describe('declared proof rules match the implementation', () =>
         // merely not know about a new field. 0.14.0 moves it on 0.11.0's rule:
         // fields the server sends, which every generated decoder meets. 0.15.0
         // moves it on the same rule: OauthNativeResponse.passwordChangeRequired.
-        // 0.15.1 is a patch and leaves it: see CONTRACT_VERSION.
-        expect(bundle.supportedRange).toBe('>=0.15.0 <0.16.0');
+        // 0.16.0 moves it on the same rule: a narrowed device link's answers.
+        expect(bundle.supportedRange).toBe('>=0.16.0 <0.17.0');
     });
 
     it('states the rule that binds a native id_token to the key it enrolls', () =>

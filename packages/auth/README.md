@@ -3820,9 +3820,15 @@ createAuthLifecycle({
 
 The mobile contract carries the new device's half — `auth.deviceLink.redeem` and
 `auth.deviceLink.poll`, since contract 0.13.2; since 0.13.3 the poll answers a wrong pick with
-`DeviceLinkWrongMatchError` rather than `DeviceLinkDeniedError`; since 0.15.1 it declares a
+`DeviceLinkWrongMatchError` rather than `DeviceLinkDeniedError`; since 0.16.0 it declares a
 narrowed link's `reach`, `keyLifetimeMillis` and `keyReach`. The issuer's five routes run on the
 signed-in device and are not on that surface.
+
+**A mobile client generated against 0.15.x is refused by a server on 0.16.0.** These are fields
+the server sends, so the contract's minor moves and its supported range is now
+`>=0.16.0 <0.17.0`: until the client is regenerated against 0.16.0, every request it makes is
+answered `CONTRACT_UNSUPPORTED` (409). Regenerate the client against 0.16.0 and ship it before, or
+with, the server.
 
 #### A link for a terminal
 

@@ -92,6 +92,26 @@ describe('an app kind is judged on the contract version it states', () =>
         expect(body.error.requestId).toMatch(/^[0-9a-f]{32}$/);
     });
 
+    it('refuses a client generated against 0.15.x and admits one on 0.16.0, announcing the range that says why', async () =>
+    {
+        // 0.16.0 adds fields the server sends (a narrowed device link's
+        // answers), a minor by 0.11.0's rule, so the floor moves past 0.15.x.
+        const stale = await call({
+            [CLIENT_IDENTITY_HEADERS.kind]: 'ios',
+            [CLIENT_IDENTITY_HEADERS.contractVersion]: '0.15.9',
+        });
+        const body = await stale.json() as { error: { code: string } };
+        const current = await call({
+            [CLIENT_IDENTITY_HEADERS.kind]: 'ios',
+            [CLIENT_IDENTITY_HEADERS.contractVersion]: '0.16.0',
+        });
+
+        expect(stale.status).toBe(409);
+        expect(body.error.code).toBe('CONTRACT_UNSUPPORTED');
+        expect(stale.headers.get(SERVER_CONTRACT_HEADERS.supportedRange)).toBe('>=0.16.0 <0.17.0');
+        expect(current.status).toBe(200);
+    });
+
     it('refuses one that states no contract version at all', async () =>
     {
         const response = await call({ [CLIENT_IDENTITY_HEADERS.kind]: 'android' });
