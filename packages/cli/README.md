@@ -1401,8 +1401,10 @@ collected key is not held so (a poll answered by an older instance mid-deploy). 
 no answer — a network error, as a long poll cut by a proxy or a deploy reaches the terminal, a 429
 or a 5xx — is sent again after `Retry-After` where the answer carries one, else the interval the
 app gave with the code, and none is sent once the code has run out. The page's approval registers
-the key, so when a poll after such a lost answer finds the code spent, the CLI signs out the key
-it holds (best effort; a 401 means there was nothing to sign out), says so, exit 1. An offer that
+the key, so when a poll after such a lost answer finds the code spent — or, with nothing heard
+from the page since, the run is stopped or the code runs out — the CLI signs out the key it holds
+(best effort; a 401 means there was nothing to sign out), says so, exit 1 (130 on Ctrl-C). A pending
+answer settles a lost one: the code is not yet spent, so nothing was registered. An offer that
 names no usable page, reach and key lifetime stops the command, exit 1, before any password is
 asked: whoever runs the app checks `SPFN_AUTH_TERMINAL_LINK_PATH` and what sits in front of the
 app. Every other end
@@ -1411,7 +1413,8 @@ code the app did not accept, a sign-in the app refuses, a step-up that ran out b
 and an account with session binding on — an ops token is then issued only from a browser holding
 the passkey; `list` and `revoke` work from the terminal. A sign-out that fails is reported with
 the time the key stops working by itself. Ctrl-C before the code is used exits 130; after it and
-before the page confirms, nothing was let in and the page can still press Refuse, exit 130; after
+before the page confirms, nothing was let in and the page can still press Refuse, exit 130 (after
+a lost answer, the key is signed out as above); after
 it, the key is signed out first, exit 130; a second Ctrl-C exits at once. The device code, the
 key, the signed request and the account's email are never printed, and the app's text is printed
 with control characters replaced.

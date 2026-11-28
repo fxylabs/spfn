@@ -78,7 +78,11 @@ interface RedeemedLink
     keyLifetimeMillis: number;
 }
 
-/** One poll's outcome: the page's answer, or how long to wait before asking again. */
+/**
+ * One poll's outcome: the page's answer, or how long to wait before asking
+ * again and whether an answer lost on the way still leaves it unknown if this
+ * terminal was let in.
+ */
 type PollTurn =
     | { answer: any }
     | { waitMillis: number; lost: boolean };
@@ -326,7 +330,8 @@ function announceNumber(link: RedeemedLink): void
 /**
  * Long-poll until the page has answered. A poll that did not reach an answer —
  * a network error, a 429, a 5xx — is asked again like a pending one, and no
- * poll starts once redeem's expiry has passed.
+ * poll starts once redeem's expiry has passed. Each turn says whether an
+ * answer is lost and not since settled.
  */
 async function collect(appUrl: string, link: RedeemedLink, signal: AbortSignal): Promise<any>
 {
@@ -344,7 +349,7 @@ async function collect(appUrl: string, link: RedeemedLink, signal: AbortSignal):
             return turn.answer;
         }
 
-        lost ||= turn.lost;
+        lost = turn.lost;
         await pollAgainAfter(turn.waitMillis, link, signal).catch((err: unknown) =>
         {
             throw endOfWait(err, lost);
@@ -352,7 +357,12 @@ async function collect(appUrl: string, link: RedeemedLink, signal: AbortSignal):
     }
 }
 
-/** A pending answer waits its own interval — `0` is "ask again now" — or, carrying none, redeem's. */
+/**
+ * A pending answer waits its own interval — `0` is "ask again now" — or,
+ * carrying none, redeem's. It settles an answer lost before it: the approved
+ * poll consumes the link in the transaction that registers the key, so a link
+ * still pending registered none.
+ */
 function answered(link: RedeemedLink): (answer: any) => PollTurn
 {
     return (answer) =>
@@ -373,9 +383,10 @@ function answered(link: RedeemedLink): (answer: any) => PollTurn
 /**
  * A poll that failed. A network error, a 429 and a 5xx are asked again, after
  * `Retry-After` where the answer carries one, else redeem's interval; a network
- * error and a 5xx may have lost the page's answer on its way. Anything else is
- * what the page did — unless an answer was lost before it and the link is now
- * spent, which is what a lost approval leaves behind.
+ * error and a 5xx may have lost the page's answer on its way, and a 429 leaves
+ * an earlier loss as it stands. Anything else is what the page did — unless an
+ * answer was lost before it and the link is now spent, which is what a lost
+ * approval leaves behind.
  */
 function setback(link: RedeemedLink, signal: AbortSignal, lost: boolean): (err: unknown) => PollTurn
 {
@@ -391,7 +402,7 @@ function setback(link: RedeemedLink, signal: AbortSignal, lost: boolean): (err: 
         }
         if (err.status === 429 || err.status >= 500)
         {
-            return { waitMillis: err.retryAfterMillis ?? link.intervalMillis, lost: err.status >= 500 };
+            return { waitMillis: err.retryAfterMillis ?? link.intervalMillis, lost: lost || err.status >= 500 };
         }
         if (lost && err instanceof AppRefusalError && err.status === 404)
         {
@@ -440,9 +451,9 @@ function inPollTerms(err: unknown): never
 
 /**
  * After a lost answer the link was found spent, or the wait ended: the page may
- * have let this terminal in, and this run holds the key's private half. It signs the key out,
- * best effort — a 401 is the app saying it never registered the key — and says
- * what is known.
+ * have let this terminal in, and this run holds the key's private half. It
+ * signs the key out, best effort — a 401 is the app saying it never registered
+ * the key — and says what is known.
  */
 function signOutAfterLostAnswer(
     appUrl: string,

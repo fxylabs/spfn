@@ -931,4 +931,36 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(printed()).not.toContain('The code ran out');
     });
 
+    it('K22: a pending answer after a lost one settles it — Ctrl-C then signs nothing out, exit 130', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () =>
+        {
+            if (pollTimes.length === 1)
+            {
+                throw new TypeError('fetch failed');
+            }
+
+            return json({ status: 'pending', intervalMillis: 5000 });
+        };
+
+        const run = issue();
+        while (pollTimes.length < 2 || vi.getTimerCount() === 0)
+        {
+            await vi.advanceTimersByTimeAsync(1000);
+        }
+        process.emit('SIGINT');
+
+        await expect(run).rejects.toThrow('process.exit');
+        expect(exitCode).toBe(130);
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            'POST /_auth/device/link/poll',
+            'POST /_auth/device/link/poll',
+            'exit',
+        ]);
+        expect(printed()).toContain('Stopped. Nothing was let in. The page still shows this terminal; press Refuse there.');
+    });
 });
