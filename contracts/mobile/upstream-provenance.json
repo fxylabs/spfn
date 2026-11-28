@@ -12,10 +12,10 @@
   },
   "contract": {
     "name": "spfn-mobile-contract",
-    "version": "0.15.0",
+    "version": "0.16.0",
     "major": 0,
-    "supportedRange": ">=0.15.0 <0.16.0",
-    "bundleSha256": "558a0a89f617a6213ea26345af79a4d25830414b89517463c11fb91cb33a85d0"
+    "supportedRange": ">=0.16.0 <0.17.0",
+    "bundleSha256": "7806002c0b1e93a213742c34c51a22a19c8829544c5349aa58d60e0fd74a00b9"
   },
   "verification": {
     "digest": "shasum -a 256 contracts/mobile/spfn-mobile-contract.json",

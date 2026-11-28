@@ -447,7 +447,7 @@ describe.skipIf(!dbAvailable)('Device link', () =>
 
             const answer = await status(link.linkId, issuer);
             expect(answer.status).toBe(200);
-            expect(await answer.json()).toEqual({ status: 'issued', expiresAtMillis: link.expiresAtMillis });
+            expect(await answer.json()).toEqual({ status: 'issued', match: 'choices', expiresAtMillis: link.expiresAtMillis });
 
             const startedAt = Date.now();
             const waiting = status(link.linkId, issuer, 5000);
@@ -957,14 +957,14 @@ describe.skipIf(!dbAvailable)('Device link', () =>
             const realApprove = deviceLinksRepository.approve.bind(deviceLinksRepository);
 
             const spy = vi.spyOn(deviceLinksRepository, 'approve')
-                .mockImplementationOnce(async (handle: LinkHandle) =>
+                .mockImplementationOnce(async (handle: LinkHandle, approverProfile: string | null) =>
                 {
                     await getTestDb()
                         .update(userPublicKeys)
                         .set({ isActive: false, revokedAt: new Date() })
                         .where(eq(userPublicKeys.keyId, issuer.keyId));
 
-                    return realApprove(handle);
+                    return realApprove(handle, approverProfile);
                 });
 
             try
