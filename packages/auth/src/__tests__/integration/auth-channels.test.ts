@@ -3,7 +3,7 @@
  *
  * One test per row C2–C12 of the #308 case table, and R1 for passkey sign-in
  * (#330), I1–I4, I6–I8, I11 and I12 for invitations and self-deletion (#381). C1 is every other suite staying green; C13 and the option's own
- * validation are in unit/auth-channels.test.ts. C2, C2b and C4 (#524) are the
+ * validation are in unit/auth-channels.test.ts. C2, C2b, C2c and C4 (#524) are the
  * terminal link page's read; its boot rows are in unit/terminal-link-page.test.ts.
  *
  * Driven against the mounted auth router with `authenticate` as the
@@ -441,6 +441,20 @@ describe.skipIf(!dbAvailable)('An app chooses which sign-in channels exist (#308
             vi.stubEnv('SPFN_AUTH_TERMINAL_LINK_PATH', 'https://elsewhere.example/admin/terminal');
 
             expect(await readTerminalPage()).toMatchObject({ offered: true, pageUrl: `${APP_URL}/admin/terminal` });
+        });
+
+        it('C2c (#524): the page URL across the app URL\'s shapes: a trailing slash, a path prefix, NEXT_PUBLIC_SPFN_APP_URL first', async () =>
+        {
+            vi.stubEnv('SPFN_AUTH_TERMINAL_LINK_PATH', '/admin/terminal');
+
+            vi.stubEnv('SPFN_APP_URL', `${APP_URL}/`);
+            expect(await readTerminalPage()).toMatchObject({ pageUrl: `${APP_URL}/admin/terminal` });
+
+            vi.stubEnv('SPFN_APP_URL', `${APP_URL}/base/`);
+            expect(await readTerminalPage()).toMatchObject({ pageUrl: `${APP_URL}/base/admin/terminal` });
+
+            vi.stubEnv('NEXT_PUBLIC_SPFN_APP_URL', 'https://public.example');
+            expect(await readTerminalPage()).toMatchObject({ pageUrl: 'https://public.example/admin/terminal' });
         });
 
         it('C4 (#524): with the variable unset the read answers offered: false and nothing else', async () =>
