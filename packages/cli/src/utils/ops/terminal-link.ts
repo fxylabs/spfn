@@ -26,7 +26,8 @@
  * it, a deploy resets it, the app sheds load. Each of those is asked again,
  * after the interval, until the code runs out. An answer lost that way may
  * have been the page's approval, which registers the key in its own
- * transaction, so a run that then finds the link spent signs its key out.
+ * transaction, so a run that then finds the link spent, is stopped, or runs
+ * out the code's expiry signs its key out.
  *
  * Never printed: the device code, the private key, the signed request token,
  * and the approved answer's email. The app's text reaches the terminal only
@@ -144,8 +145,9 @@ export async function readTerminalPage(appUrl: string): Promise<TerminalPage | n
  * Before the code is sent there is nothing to undo, so the run ends at once.
  * After it, the requests in flight are aborted and the flow says what is true
  * where it stands: before collection nothing was let in and the page can still
- * refuse; after it the key is signed out first. A second signal ends the run at
- * once, whatever is still pending.
+ * refuse, unless an answer was lost, when the key is signed out first; after
+ * collection the key is signed out first. A second signal ends the run at once,
+ * whatever is still pending.
  */
 export function watchInterrupts(): Interrupts
 {
@@ -343,7 +345,10 @@ async function collect(appUrl: string, link: RedeemedLink, signal: AbortSignal):
         }
 
         lost ||= turn.lost;
-        await pollAgainAfter(turn.waitMillis, link, signal);
+        await pollAgainAfter(turn.waitMillis, link, signal).catch((err: unknown) =>
+        {
+            throw endOfWait(err, lost);
+        });
     }
 }
 
@@ -378,7 +383,7 @@ function setback(link: RedeemedLink, signal: AbortSignal, lost: boolean): (err: 
     {
         if (signal.aborted)
         {
-            throw err;
+            throw endOfWait(err, lost);
         }
         if (!(err instanceof AppAnswerError))
         {
@@ -395,6 +400,15 @@ function setback(link: RedeemedLink, signal: AbortSignal, lost: boolean): (err: 
 
         return inPollTerms(err);
     };
+}
+
+/**
+ * The wait ended by Ctrl-C or by the code's expiry. After a lost answer that
+ * says nothing about the page: the lost answer may have let this terminal in.
+ */
+function endOfWait(err: unknown, lost: boolean): unknown
+{
+    return lost ? new LostAnswerError() : err;
 }
 
 /** Wait before the next poll, or end here if that poll would start after the code ran out. */
@@ -425,8 +439,8 @@ function inPollTerms(err: unknown): never
 }
 
 /**
- * After a lost answer the link was found spent: the page may have let this
- * terminal in, and this run holds the key's private half. It signs the key out,
+ * After a lost answer the link was found spent, or the wait ended: the page may
+ * have let this terminal in, and this run holds the key's private half. It signs the key out,
  * best effort — a 401 is the app saying it never registered the key — and says
  * what is known.
  */
@@ -472,8 +486,8 @@ async function signOutIfLetIn(appUrl: string, session: AdminSession): Promise<bo
 /**
  * A failure before collection. Ctrl-C says what is true: the link is redeemed,
  * so the page still shows this terminal and can refuse it; the run never polls
- * again, so even a later confirm registers nothing. After a lost answer and a
- * spent link that is not known, and the key is signed out by the time this runs.
+ * again, so even a later confirm registers nothing. After a lost answer that
+ * is not known, and the key is signed out by the time this runs.
  */
 function leaveUncollected(interrupts: Interrupts): (err: unknown) => never
 {
@@ -481,6 +495,7 @@ function leaveUncollected(interrupts: Interrupts): (err: unknown) => never
     {
         if (interrupts.signal.aborted && err instanceof LostAnswerError)
         {
+            console.error(chalk.yellow(`Stopped. ${err.message}`));
             process.exit(130);
         }
         if (interrupts.signal.aborted)

@@ -712,10 +712,7 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
     {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
         routes['POST /_auth/device/link/redeem'] = redeemed(12_000);
-        routes['POST /_auth/device/link/poll'] = () =>
-        {
-            throw new TypeError('fetch failed');
-        };
+        routes['POST /_auth/device/link/poll'] = () => json({ message: 'slow down' }, 429);
 
         await expect(issueOnFakeClock()).rejects.toThrow('process.exit');
 
@@ -863,4 +860,75 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
             + 'the CLI refuses such an address for --app.');
         expect(spawn).not.toHaveBeenCalled();
     });
+
+    it.each([
+        { moment: 'while it waits to poll again', polls: 1 },
+        { moment: 'during the next poll', polls: 2 },
+    ])('K21: Ctrl-C $moment after a lost answer, nothing heard since, signs the key out and says so, exit 130', async ({ polls }) =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        let logoutAuthorization: unknown;
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = (body, init) =>
+        {
+            if (pollTimes.length === 1)
+            {
+                throw new TypeError('fetch failed');
+            }
+
+            return heldUntilAborted(() => undefined)(body, init);
+        };
+        routes['POST /_auth/logout'] = (_body, init) =>
+        {
+            logoutAuthorization = new Headers(init.headers).get('Authorization');
+
+            return refusal(401, 'InvalidKeyError');
+        };
+
+        const run = issue();
+        while (pollTimes.length < polls || (polls === 1 && vi.getTimerCount() === 0))
+        {
+            await vi.advanceTimersByTimeAsync(1000);
+        }
+        process.emit('SIGINT');
+
+        await expect(run).rejects.toThrow('process.exit');
+        expect(exitCode).toBe(130);
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            ...Array(polls).fill('POST /_auth/device/link/poll'),
+            'POST /_auth/logout',
+            'exit',
+        ]);
+        expect(logoutAuthorization).toBe(`Bearer ${SIGNED_TOKEN}`);
+        expect(printed()).toContain('The connection dropped while the page\'s answer was on its way. '
+            + 'If this terminal was let in, it has been signed out. Run the command again.');
+        expect(printed()).not.toContain('Nothing was let in');
+    });
+
+    it('K21: a lost answer, then every poll failing until the code\'s expiry, signs the key out and says so, exit 1', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed(12_000);
+        routes['POST /_auth/device/link/poll'] = () =>
+        {
+            if (pollTimes.length === 1)
+            {
+                throw new TypeError('fetch failed');
+            }
+
+            return json({ message: 'slow down' }, 429);
+        };
+
+        await expect(issueOnFakeClock()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(pollTimes).toEqual([NOW, NOW + 5000, NOW + 10_000]);
+        expect(trace.slice(-3)).toEqual(['POST /_auth/device/link/poll', 'POST /_auth/logout', 'exit']);
+        expect(printed()).toContain('The connection dropped while the page\'s answer was on its way. '
+            + 'If this terminal was let in, it has been signed out. Run the command again.');
+        expect(printed()).not.toContain('The code ran out');
+    });
+
 });
