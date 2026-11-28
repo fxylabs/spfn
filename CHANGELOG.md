@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **@spfn/auth: the app names its terminal link page (#524).** A terminal could not learn where
+  the app's page for letting it in was: a link starts in the browser, and the one public read,
+  `GET /_auth/channels`, answers one boolean per channel. An app now declares the page with
+  `SPFN_AUTH_TERMINAL_LINK_PATH` (no default: setting it states that the page exists — deploy the
+  page first), and the new public `GET /_auth/device/link/terminal` (`authApi.getDeviceLinkTerminal`,
+  under the `deviceLink` channel) answers `{ offered: true, pageUrl, reach: 'opsTokens',
+  maxKeyLifetimeMillis }`, or `{ offered: false }` without it. `pageUrl` is the configured app URL
+  plus the path, a full URL reduced to its path as `SPFN_AUTH_MFA_CONFIRM_PATH` is, never the
+  request's `Host` or `X-Forwarded-Host`; `maxKeyLifetimeMillis` is the step-up window `issue`
+  caps a narrowed key at. Boot is refused when the variable is set with no app URL, with a value
+  that names no page, or while `channels.deviceLink` is off. The README's device-link section
+  gains "The terminal link page": the page's states, step-up before issuing with the passkey
+  proof only when asked, `frame-ancestors 'none'` and `no-store`, and that the page cannot take a
+  link back once its number was accepted. Not on the mobile contract.
 - **@spfn/auth: a device link may be narrowed to ops tokens by its issuer (#524).** A device let in
   by another device always got the whole account for 90 days: no door said what the new key was
   for, so a terminal that needed ops tokens held everything, and its link was confirmed by tapping
