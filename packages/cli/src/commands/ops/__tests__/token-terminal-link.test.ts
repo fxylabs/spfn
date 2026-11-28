@@ -786,6 +786,27 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(printed()).not.toContain('Could not sign this terminal out');
     });
 
+    it('K16: a 5xx is a lost answer — a link found spent after a 502 signs the key out and says so', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () => pollTimes.length === 1
+            ? new Response('<html>Bad Gateway</html>', { status: 502 })
+            : refusal(404, 'DeviceLinkNotFoundError');
+
+        await expect(issueOnFakeClock()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace.slice(-4)).toEqual([
+            'POST /_auth/device/link/poll',
+            'POST /_auth/device/link/poll',
+            'POST /_auth/logout',
+            'exit',
+        ]);
+        expect(printed()).toContain('The connection dropped while the page\'s answer was on its way. '
+            + 'If this terminal was let in, it has been signed out. Run the command again.');
+    });
+
     it('K16: a 404 on the first poll, with no answer lost before it, signs nothing out', async () =>
     {
         routes['POST /_auth/device/link/poll'] = () => refusal(404, 'DeviceLinkNotFoundError');
