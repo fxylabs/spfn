@@ -397,6 +397,17 @@ export const authEnvSchema = defineEnvSchema({
     },
 
     // ============================================================================
+    // Terminal link page (#524)
+    // ============================================================================
+    SPFN_AUTH_TERMINAL_LINK_PATH: {
+        ...envString({
+            description: 'App page an administrator opens to let a terminal in by a narrowed device link, as a path on {NEXT_PUBLIC_SPFN_APP_URL || SPFN_APP_URL}; a full URL is reduced to its path. GET /_auth/device/link/terminal answers its URL, so the spfn CLI sends the operator there instead of asking for a password. No default: setting it states that the page exists, so deploy the page first. Boot is refused when it is set with no app URL, with a value that names no page, or while the deviceLink channel is off. It is a page in your app, not an API route.',
+            required: false,
+            examples: ['/admin/terminal'],
+        }),
+    },
+
+    // ============================================================================
     // Link mail delivery
     // ============================================================================
     SPFN_AUTH_LINK_MAIL_DELIVERY: {

@@ -18,6 +18,7 @@ import { optionKeys, readOptions } from '@spfn/core/options';
 import { AUTH_INIT_OPTIONS, readInitOptions } from './services/rbac.service';
 import { settleLinkMail } from './lib/link-mail-delivery';
 import { assertDeletionConsistent, assertSelfDeletionConsistent, configureDeletion } from './lib/deletion-config';
+import { assertTerminalLinkPageConsistent } from './lib/terminal-link-page';
 import { configureDeviceAuth } from './lib/device-auth-config';
 import { configureDeviceLink } from './lib/device-link-config';
 import { assertChannelsConsistent, configureChannels, type AuthChannelsOptions } from './lib/channels-config';
@@ -794,6 +795,10 @@ export function createAuthLifecycle(options: AuthLifecycleOptions = {}): AuthLif
             // reads: allowSelfImmediate beside a selfDeletion channel that is
             // off, as it is unless stated true.
             assertSelfDeletionConsistent();
+            // Same reasoning, after the channels it reads: a terminal page
+            // declared with no app URL to build it on, naming no page, or
+            // beside a deviceLink channel that is off. Silent when undeclared.
+            assertTerminalLinkPageConsistent();
             // Same reasoning, after the channels it reads: a contradicting
             // second statement, no method listed, a required factor beside a
             // device channel that proves none, passkey-only beside a weaker

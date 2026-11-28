@@ -24,9 +24,7 @@ export type AppUrlSource = Partial<Record<'NEXT_PUBLIC_SPFN_APP_URL' | 'SPFN_APP
  */
 export function resolveAppUrl(source?: AppUrlSource): string
 {
-    const appUrl = source
-        ? source.NEXT_PUBLIC_SPFN_APP_URL || source.SPFN_APP_URL
-        : env.NEXT_PUBLIC_SPFN_APP_URL || coreEnv.SPFN_APP_URL;
+    const appUrl = configuredAppUrl(source);
 
     if (!appUrl)
     {
@@ -37,4 +35,15 @@ export function resolveAppUrl(source?: AppUrlSource): string
     }
 
     return appUrl;
+}
+
+/**
+ * The web app's URL as `resolveAppUrl` reads it, or `undefined` when neither
+ * variable is set — for a boot check that names the setting needing it.
+ */
+export function configuredAppUrl(source?: AppUrlSource): string | undefined
+{
+    return source
+        ? source.NEXT_PUBLIC_SPFN_APP_URL || source.SPFN_APP_URL
+        : env.NEXT_PUBLIC_SPFN_APP_URL || coreEnv.SPFN_APP_URL;
 }

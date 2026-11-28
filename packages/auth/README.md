@@ -517,7 +517,7 @@ only when the stated value is the default: `{ passkeyLogin: true }` in one call 
 | `signup` | `register`, `requestSignupLink`, `confirmSignupLink`, `completeSignup`; `sendVerificationCode` and `verifyCode` with `purpose: 'registration'` |
 | `passwordReset` | `requestPasswordReset`, `confirmPasswordReset`, `completePasswordReset` |
 | `deviceCode` | `startDeviceAuth`, `startDeviceAuthWeb`, `pollDeviceAuth`, `getDeviceAuthInfo`, `approveDeviceAuth`, `denyDeviceAuth` |
-| `deviceLink` | `issueDeviceLink`, `redeemDeviceLink`, `redeemDeviceLinkWeb`, `getDeviceLinkStatus`, `confirmDeviceLink`, `denyDeviceLink`, `cancelDeviceLink`, `pollDeviceLink` |
+| `deviceLink` | `issueDeviceLink`, `redeemDeviceLink`, `redeemDeviceLinkWeb`, `getDeviceLinkStatus`, `confirmDeviceLink`, `denyDeviceLink`, `cancelDeviceLink`, `pollDeviceLink`, `getDeviceLinkTerminal` |
 | `passkeyLogin` | `passkeyLoginOptions`, `passkeyLoginVerify` |
 | `invitations` | `createInvitation`, `listInvitations`, `resendInvitation`, `cancelInvitation`, `deleteInvitation`, `getInvitation`, `acceptInvitation` |
 | `selfDeletion` | `requestAccountDeletion` |
@@ -3897,6 +3897,87 @@ await authApi.confirmDeviceLink.call({ body: { linkId: issued.linkId, choice: ty
 - **Keep it inside.** [A terminal only from inside the app's
   network](#recipe--a-terminal-only-from-inside-the-apps-network) refuses a terminal's sign-in from
   anywhere else, where the deployment lets the address decide.
+
+#### The terminal link page
+
+A terminal cannot do an administrator's second step, so where the app offers a page to come in
+from, the terminal asks for no password: it learns the page from a public read and sends its
+operator there, and the page issues the [link for a terminal](#a-link-for-a-terminal). The app
+builds the page; this package serves the routes it calls, and says where it is:
+
+```bash
+# .env — read by the backend. No default: setting it states that the page exists.
+SPFN_AUTH_TERMINAL_LINK_PATH=/admin/terminal
+```
+
+```typescript
+const page = await authApi.getDeviceLinkTerminal.call({});
+// → { offered: true, pageUrl: 'https://app.example.com/admin/terminal', reach: 'opsTokens',
+//     maxKeyLifetimeMillis: 600000 }
+// → { offered: false }   when SPFN_AUTH_TERMINAL_LINK_PATH is not set
+```
+
+- **What the read answers.** `GET /_auth/device/link/terminal` is public and belongs to the
+  `deviceLink` channel: while the channel is off it answers 404 `CHANNEL_DISABLED`, as every route
+  of the channel does. `pageUrl` is `NEXT_PUBLIC_SPFN_APP_URL || SPFN_APP_URL` plus the variable's
+  path — a full URL is reduced to its path, as `SPFN_AUTH_MFA_CONFIRM_PATH` is — and never the
+  request's `Host` or `X-Forwarded-Host`, which the caller writes. `reach` is what the page's link
+  states, and `maxKeyLifetimeMillis` the most a terminal's key may live: the step-up window
+  `issue` caps `keyLifetimeMillis` at.
+- **Deploy the page before setting the variable.** From the moment it is set, a terminal sends
+  its operator to `pageUrl` and asks for no password; a page that is not there yet leaves the
+  operator nowhere to go. Boot is refused when the variable is set with no app URL, with a value
+  that names no page, or while `channels.deviceLink` is off.
+- **Serve it with `Content-Security-Policy: frame-ancestors 'none'` and `Cache-Control:
+  no-store`.** The page shows a code and takes a number: no other site may frame it to draw over
+  either, and no cache may keep the code.
+
+```typescript
+// next.config.ts
+async headers()
+{
+    return [{
+        source: '/admin/terminal',
+        headers: [
+            { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+            { key: 'Cache-Control', value: 'no-store' },
+        ],
+    }];
+},
+```
+
+**Signing in.** With no session the page sends the browser to the app's sign-in with a return URL
+back to itself; the administrator signs in however the app asks, the 202's second step included.
+
+**Issuing, in this order.** The page calls `issue` with `{ reach: 'opsTokens' }` and no proof
+first.
+
+1. On 403 `STEP_UP_REQUIRED` it steps up — `stepUpWithPasskey(authApi)`, or `mfa/step-up` with a
+   code — and issues again.
+2. On 403 `PASSKEY_PROOF_REQUIRED` (a [bound](#session-binding) account) it makes the proof,
+   `provePasskey(api, 'linkIssue')`, and issues again with it. It makes the proof only when asked:
+   a proof made before a passkey step-up no longer verifies on an authenticator that counts,
+   because the step-up moves the counter.
+3. It shows the code only when the answer echoes `reach: 'opsTokens'`. Without the echo the server
+   issued an ordinary link: the page shows nothing and says the server is too old for a terminal.
+
+Then it follows the link's `status`:
+
+| state | the page shows | the page does |
+|---|---|---|
+| `issued` | the code, large; a countdown to `expiresAtMillis`; "Type it into your terminal. Never read this code to anyone — nobody, support included, needs it." | long-polls `status` |
+| `redeemed` | "A terminal used the code:" its `deviceName`, `platform`, `fingerprintPrefix` and `redeemedAtMillis`; a two-digit box with no prefill and no autocomplete; **Let it in** and **Refuse**; "Type only the number your own terminal shows; never one someone tells you. If your terminal shows an error and no number, press Refuse." | Let it in: `confirm` with the typed number as `choice` — on 403 `STEP_UP_REQUIRED` it steps up and sends the same number again. Refuse: `deny`. |
+| `approved` | "The terminal is in for at most" `keyLifetimeMillis` ", and every token it issues is listed and announced." | polls until `consumed` |
+| `denied` | after a wrong number: "That is not your terminal's number. Nothing was let in." After Refuse: "Refused." | — |
+| `status` answers 400 `DeviceLinkExpiredError` | "The code ran out. Nothing was let in." | — |
+
+**What the page cannot do: take a link back once the number was accepted.** Refuse works only
+while the link is `redeemed`. Once `confirm` accepted the number the link is `approved`, and `deny`
+and `cancel` both answer 409 `DeviceLinkAlreadyHandledError`. What closes an approved link before
+its terminal collects it is its TTL, a new link issued from the same browser, or that browser
+signing out. A terminal whose sign-in the [`signIn` guard](#the-sign-in-guard-signin) refused
+finds the link still approved, as the [recipe](#recipe--a-terminal-only-from-inside-the-apps-network)
+says.
 
 ### Registered devices (key management)
 

@@ -38,6 +38,7 @@ export const routeMap: Record<string, RouteInfo> = {
     denyDeviceLink: { method: 'POST', path: '/_auth/device/link/deny' },
     cancelDeviceLink: { method: 'POST', path: '/_auth/device/link/cancel' },
     pollDeviceLink: { method: 'POST', path: '/_auth/device/link/poll' },
+    getDeviceLinkTerminal: { method: 'GET', path: '/_auth/device/link/terminal' },
     passkeyRegisterOptions: { method: 'POST', path: '/_auth/passkeys/register/options' },
     passkeyRegisterVerify: { method: 'POST', path: '/_auth/passkeys/register/verify' },
     passkeyLoginOptions: { method: 'POST', path: '/_auth/passkeys/login/options' },

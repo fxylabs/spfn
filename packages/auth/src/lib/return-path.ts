@@ -68,3 +68,25 @@ export function toSafeReturnPath(value: string | null | undefined): string
 {
     return value && isSafeReturnPath(value) ? value : '/';
 }
+
+/**
+ * A configured page, reduced to its path and query; `null` when it names no
+ * page on the app.
+ *
+ * For the `*_PATH` variables that name a page of the app
+ * (`SPFN_AUTH_MFA_CONFIRM_PATH`, `SPFN_AUTH_TERMINAL_LINK_PATH`). Resolved
+ * against a placeholder origin, so whatever the value holds — a full URL, a
+ * protocol-relative `//host` — what comes out stays on the app's origin. A
+ * pathname can still begin with `//` after normalisation (`/.//host`), which a
+ * second parse reads as another host, so the result must pass
+ * `isSafeReturnPath`. A value whose path is `/` names no page either, whatever
+ * query it carries: a host alone (`/\host`) or a query alone (`?x=1`) is the
+ * app's root.
+ */
+export function pagePathOf(value: string): string | null
+{
+    const target = new URL(value, 'http://page.invalid');
+    const path = `${target.pathname}${target.search}`;
+
+    return target.pathname !== '/' && isSafeReturnPath(path) ? path : null;
+}

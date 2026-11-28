@@ -55,6 +55,7 @@ import { byIpAndAccount, byIpAndTarget, byIpAndCaller } from '../../lib/rate-lim
 import { defineRouter, route } from '@spfn/core/route';
 import { deviceProvenance } from '../../lib/device-provenance';
 import { channelStates } from '../../lib/channels-config';
+import { terminalLinkPage } from '../../lib/terminal-link-page';
 import { authenticateForSignOut } from '../../middleware/authenticate-for-sign-out';
 import { reportDatabaseErrors } from '../../middleware/report-database-errors';
 import { deviceAuthLongPoll, DEVICE_AUTH_WAITED_MILLIS } from '../../middleware/device-auth-long-poll';
@@ -863,6 +864,22 @@ export const pollDeviceLink = route.post('/_auth/device/link/poll')
         });
     });
 
+/**
+ * GET /_auth/device/link/terminal - Where a terminal sends its operator
+ *
+ * A terminal cannot do an administrator's second step, so it comes in by a
+ * narrowed link issued from a page of the app — and has to learn that page
+ * before any code exists. `{ offered: true, pageUrl, reach, maxKeyLifetimeMillis }`
+ * when the app declares the page (`SPFN_AUTH_TERMINAL_LINK_PATH`),
+ * `{ offered: false }` when it does not. `pageUrl` is built on the configured
+ * app URL, never on the request's `Host` or `X-Forwarded-Host`, which the
+ * caller writes. Public, as `GET /_auth/channels` is: the application's
+ * configuration, the same for every caller, saying nothing about any account.
+ */
+export const getDeviceLinkTerminal = route.get('/_auth/device/link/terminal')
+    .skip(['auth'])
+    .handler(async () => terminalLinkPage());
+
 // ===== Authenticated Routes Below =====
 
 /**
@@ -1147,6 +1164,7 @@ export const authRouter = defineRouter({
     denyDeviceLink: denyDeviceLink,
     cancelDeviceLink: cancelDeviceLink,
     pollDeviceLink: pollDeviceLink,
+    getDeviceLinkTerminal: getDeviceLinkTerminal,
     logout: logout,
     rotateKey: rotateKey,
     listKeys: listKeys,
