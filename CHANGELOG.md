@@ -21,7 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plus the path, a full URL reduced to its path as `SPFN_AUTH_MFA_CONFIRM_PATH` is, never the
   request's `Host` or `X-Forwarded-Host`; `maxKeyLifetimeMillis` is the step-up window `issue`
   caps a narrowed key at. Boot is refused when the variable is set with no app URL, with a value
-  that names no page, or while `channels.deviceLink` is off. The README's device-link section
+  that names no page, or while `channels.deviceLink` is off. A value whose path is `/` names no
+  page, whatever its query: `?terminal=true` is the app's root. `SPFN_AUTH_MFA_CONFIRM_PATH` reads
+  the same rule, so a query-only value there (`?from=oauth`, which used to send the browser to
+  `/?from=oauth`) now takes its `/auth/mfa` fallback; a path with a query is kept. The README's device-link section
   gains "The terminal link page": the page's states, step-up before issuing with the passkey
   proof only when asked, `frame-ancestors 'none'` and `no-store`, and that the page cannot take a
   link back once its number was accepted. Not on the mobile contract.

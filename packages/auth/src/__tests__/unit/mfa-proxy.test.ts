@@ -514,6 +514,22 @@ describe('the confirm path on the oauthFinalize 202 (#107)', () =>
         expect(await handlerRedirectPath()).toBe(expected);
     });
 
+    it('env ?from=oauth names no page: both fall back to /auth/mfa; /signin/2fa?from=oauth keeps its query', async () =>
+    {
+        vi.stubEnv('SPFN_AUTH_MFA_CONFIRM_PATH', '?from=oauth');
+
+        expect(await bodyAfter('/_auth/oauth/finalize', 202, finalizeChallengeBody())).toMatchObject({ mfaPath: '/auth/mfa' });
+        expect(await handlerRedirectPath()).toBe('/auth/mfa');
+
+        vi.stubEnv('SPFN_AUTH_MFA_CONFIRM_PATH', '/signin/2fa?from=oauth');
+
+        const redirect = await handlerRedirect();
+
+        expect(await bodyAfter('/_auth/oauth/finalize', 202, finalizeChallengeBody())).toMatchObject({ mfaPath: '/signin/2fa?from=oauth' });
+        expect(redirect.pathname).toBe('/signin/2fa');
+        expect(redirect.searchParams.get('from')).toBe('oauth');
+    });
+
     it.each([
         ['/.//evil.test'],
         ['/a/..//evil.test'],

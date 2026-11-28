@@ -79,13 +79,14 @@ export function toSafeReturnPath(value: string | null | undefined): string
  * protocol-relative `//host` — what comes out stays on the app's origin. A
  * pathname can still begin with `//` after normalisation (`/.//host`), which a
  * second parse reads as another host, so the result must pass
- * `isSafeReturnPath`. A value that names only a host (`/\host`, whose path is
- * `/`) names no page either.
+ * `isSafeReturnPath`. A value whose path is `/` names no page either, whatever
+ * query it carries: a host alone (`/\host`) or a query alone (`?x=1`) is the
+ * app's root.
  */
 export function pagePathOf(value: string): string | null
 {
     const target = new URL(value, 'http://page.invalid');
     const path = `${target.pathname}${target.search}`;
 
-    return path !== '/' && isSafeReturnPath(path) ? path : null;
+    return target.pathname !== '/' && isSafeReturnPath(path) ? path : null;
 }
