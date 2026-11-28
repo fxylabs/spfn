@@ -65,7 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   browser signs in and steps up, the CLI redeems the code the page shows (`Code from the page:`,
   or `--code <code>`) and prints the number to type there — and no password is asked. The CLI
   never holds a full key: it shows no number unless redeem echoes `reach: 'opsTokens'` and a
-  lifetime within the page's maximum, and signs the key out at once (exit 1) unless the approved
+  lifetime within the page's maximum (nor for an answer without the code's expiry or a positive
+  whole poll interval, which it names as one it cannot use), and signs the key out at once (exit 1) unless the approved
   poll carries `keyReach: 'opsTokens'` and an expiry within redeem's bound. A poll that gets no
   answer (a network error, a 429, a 5xx) is sent again after `Retry-After` or the interval, until
   the code runs out; when one after a lost answer is refused in any way but the page's own (the

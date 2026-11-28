@@ -276,7 +276,7 @@ async function readCode(page: TerminalPage, door: LinkDoor): Promise<string>
     return String(code ?? '');
 }
 
-/** Check 2: redeem's echo holds the key to ops tokens, no longer than the page offered. */
+/** Redeem the code with this terminal's key; check 2 stands between its answer and the number. */
 async function redeem(
     appUrl: string,
     userCode: string,
@@ -295,11 +295,24 @@ async function redeem(
         platform: 'desktop',
     }, undefined, signal).catch(inRedeemTerms);
 
+    refuseUnfitLink(answer, page);
+    announceNumber(answer);
+
+    return answer;
+}
+
+/**
+ * Check 2: redeem's echo holds the key to ops tokens, no longer than the page
+ * offered, and its answer carries the code's expiry and a positive whole poll
+ * interval — the server always sends both, so an answer without them is not
+ * this package's server. Either way the code is spent and the page shows this
+ * terminal, so the operator is told to refuse it there.
+ */
+function refuseUnfitLink(answer: any, page: TerminalPage): void
+{
     const narrowed = answer.reach === NARROWED_REACH
         && Number.isInteger(answer.keyLifetimeMillis) && answer.keyLifetimeMillis > 0
-        && answer.keyLifetimeMillis <= page.maxKeyLifetimeMillis
-        && Number.isInteger(answer.expiresAtMillis)
-        && Number.isInteger(answer.intervalMillis) && answer.intervalMillis > 0;
+        && answer.keyLifetimeMillis <= page.maxKeyLifetimeMillis;
 
     if (!narrowed)
     {
@@ -308,9 +321,14 @@ async function redeem(
             + 'Press Refuse on the page.');
     }
 
-    announceNumber(answer);
+    const usable = Number.isInteger(answer.expiresAtMillis)
+        && Number.isInteger(answer.intervalMillis) && answer.intervalMillis > 0;
 
-    return answer;
+    if (!usable)
+    {
+        throw new Error('The app took the code, but its answer to it is something this CLI cannot use, '
+            + 'so this terminal shows no number and will not be let in. Press Refuse on the page.');
+    }
 }
 
 function inRedeemTerms(err: unknown): never

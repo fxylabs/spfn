@@ -1396,7 +1396,9 @@ command stops before using any code, exit 1.
 The key the page lets in is held to ops tokens, for at most the account's step-up window, and the
 CLI never holds more. It shows no number unless the app's answer to the code holds the key to
 ops tokens for no longer than the page offered (an older server ignores the request and would
-let in a full key: press Refuse on the page); and it signs the key out at once, exit 1, if the
+let in a full key: press Refuse on the page), nor for an answer it cannot use — one without the
+code's expiry or a positive whole poll interval — which it says, again with Refuse on the page as
+the remedy; and it signs the key out at once, exit 1, if the
 collected key is not held so (a poll answered by an older instance mid-deploy). A poll that gets
 no answer — a network error, as a long poll cut by a proxy or a deploy reaches the terminal, a 429
 or a 5xx — is sent again after `Retry-After` where the answer carries one, else the interval the

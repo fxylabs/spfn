@@ -325,6 +325,29 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(exitCode).toBe(1);
         expect(trace).toEqual(['GET /_auth/device/link/terminal', 'POST /_auth/device/link/redeem', 'exit']);
         expect(printed()).not.toContain('type the number');
+        expect(printed()).toContain('The app took the code without holding this terminal to ops tokens for at most '
+            + '5 minutes, so this terminal shows no number and will not be let in. Press Refuse on the page.');
+    });
+
+    it.each([
+        { answer: 'no intervalMillis', echo: { intervalMillis: undefined } },
+        { answer: 'an intervalMillis of 0', echo: { intervalMillis: 0 } },
+        { answer: 'a fractional intervalMillis', echo: { intervalMillis: 2500.5 } },
+    ])('K24: redeem with $answer shows no number, never polls, and says the answer is unusable', async ({ echo }) =>
+    {
+        routes['POST /_auth/device/link/redeem'] = () => json({
+            deviceCode: DEVICE_CODE, matchNumber: 73, expiresAtMillis: LINK_EXPIRES, intervalMillis: 5000,
+            reach: 'opsTokens', keyLifetimeMillis: LIFETIME, ...echo,
+        });
+
+        await expect(issue()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace).toEqual(['GET /_auth/device/link/terminal', 'POST /_auth/device/link/redeem', 'exit']);
+        expect(printed()).not.toContain('type the number');
+        expect(printed()).toContain('The app took the code, but its answer to it is something this CLI cannot use, '
+            + 'so this terminal shows no number and will not be let in. Press Refuse on the page.');
+        expect(printed()).not.toContain('without holding this terminal to ops tokens');
     });
 
     it.each([
