@@ -24,12 +24,78 @@ import prompts from 'prompts';
 import chalk from 'chalk';
 import { loadAuthCrypto } from './auth-crypto.js';
 import { joinUrl } from './client.js';
+import { plain } from './plain.js';
+import { openLinkedSession, readTerminalPage, watchInterrupts, type LinkDoor } from './terminal-link.js';
 
 export interface AdminSession
 {
     /** Bearer value for `Authorization`, signed with the ephemeral key. */
     authorization: string;
     keyId: string;
+    /** Set when the terminal came in through the app's page rather than with a password. */
+    link?: LinkedSession;
+}
+
+/** What a session let in through the app's terminal page carries besides its signature. */
+export interface LinkedSession
+{
+    /** Aborted by Ctrl-C: every request the session makes is sent with it. */
+    signal: AbortSignal;
+    /** When the server stops accepting the key, by its own clock. */
+    keyExpiresAtMillis: number;
+}
+
+/**
+ * An answer the CLI cannot use: an HTTP status it reads, and the message made
+ * terminal-safe here, where it enters the CLI — whatever prints the error later
+ * prints only that. Thrown as is for an answer that is not JSON, which is what
+ * a proxy or load balancer in front of the app sends.
+ */
+export class AppAnswerError extends Error
+{
+    readonly status: number;
+    /** How long the answer's `Retry-After` asks the client to wait, where it carries one. */
+    readonly retryAfterMillis?: number;
+
+    constructor(status: number, message: string, retryAfter?: string | null)
+    {
+        super(plain(message));
+        this.name = 'AppAnswerError';
+        this.status = status;
+        this.retryAfterMillis = millisUntilRetry(retryAfter);
+    }
+}
+
+/** The app refused a request, in its own JSON error body. */
+export class AppRefusalError extends AppAnswerError
+{
+    /** The error class the app names (`__type`). */
+    readonly type?: string;
+    /** The app's stable code, where the error has one (`STEP_UP_REQUIRED`). */
+    readonly code?: string;
+    readonly details?: Record<string, unknown>;
+
+    constructor(status: number, statusText: string, parsed: any, retryAfter?: string | null)
+    {
+        super(status, String(parsed.message ?? parsed.error ?? `${status} ${statusText}`), retryAfter);
+        this.name = 'AppRefusalError';
+        this.type = parsed.__type;
+        this.code = parsed.code;
+        this.details = parsed.details;
+    }
+}
+
+/** `Retry-After` as milliseconds from now: whole seconds, or an HTTP date. */
+function millisUntilRetry(retryAfter?: string | null): number | undefined
+{
+    if (!retryAfter)
+    {
+        return undefined;
+    }
+
+    const at = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+
+    return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
 }
 
 /** The part of `@spfn/auth`'s `LoginResult` that says whether it is a usable session. */
@@ -46,9 +112,30 @@ interface LoginResult
  *
  * A proxy or load balancer in front of the app answers an error with HTML, and
  * `JSON.parse` on that raises a parser's complaint about a `<` — which tells an
- * operator nothing about what went wrong. The status is what matters there.
+ * operator nothing about what went wrong. The status is what matters there, and
+ * its reason phrase is the server's text like any other.
  */
-function parseJsonAnswer(text: string, status: number, statusText: string): any
+async function readAnswer(response: Response): Promise<any>
+{
+    const text = await response.text();
+    const retryAfter = response.headers?.get('retry-after');
+    const parsed = parseJson(text);
+
+    if (parsed === undefined)
+    {
+        throw new AppAnswerError(response.status,
+            `The app answered ${response.status} ${response.statusText} with something that is not JSON.`, retryAfter);
+    }
+    if (!response.ok)
+    {
+        throw new AppRefusalError(response.status, response.statusText, parsed, retryAfter);
+    }
+
+    return parsed;
+}
+
+/** The answer's JSON, `{}` for an empty body, `undefined` for one that is not JSON. */
+function parseJson(text: string): any
 {
     if (!text)
     {
@@ -61,11 +148,17 @@ function parseJsonAnswer(text: string, status: number, statusText: string): any
     }
     catch
     {
-        throw new Error(`The app answered ${status} ${statusText} with something that is not JSON.`);
+        return undefined;
     }
 }
 
-async function postJson(appUrl: string, path: string, body: unknown, authorization?: string): Promise<any>
+export async function postJson(
+    appUrl: string,
+    path: string,
+    body: unknown,
+    authorization?: string,
+    signal?: AbortSignal,
+): Promise<any>
 {
     const response = await fetch(joinUrl(appUrl, path), {
         method: 'POST',
@@ -74,17 +167,10 @@ async function postJson(appUrl: string, path: string, body: unknown, authorizati
             ...(authorization ? { Authorization: authorization } : {}),
         },
         body: JSON.stringify(body),
+        signal,
     });
 
-    const text = await response.text();
-    const parsed = parseJsonAnswer(text, response.status, response.statusText);
-
-    if (!response.ok)
-    {
-        throw new Error(parsed.message ?? parsed.error ?? `${response.status} ${response.statusText}`);
-    }
-
-    return parsed;
+    return await readAnswer(response);
 }
 
 /**
@@ -202,14 +288,44 @@ export async function closeAdminSession(appUrl: string, session: AdminSession): 
     }
     catch (err)
     {
-        console.error(chalk.yellow(
-            `⚠️  Could not sign out the CLI's temporary key (${err instanceof Error ? err.message : String(err)}).`,
-        ));
-        console.error(chalk.gray('   Its private half ended with this run, so nothing can sign with it; the server stops accepting it at its expiry.'));
+        warnStillSignedIn(session, err);
+
+        return;
+    }
+
+    if (session.link)
+    {
+        console.log(chalk.gray('Signed this terminal out.'));
     }
 }
 
-function abort(err: unknown): never
+export function warnStillSignedIn(session: AdminSession, err: unknown): void
+{
+    const reason = err instanceof Error ? err.message : String(err);
+
+    if (session.link)
+    {
+        console.error(chalk.yellow(
+            `⚠️  Could not sign this terminal out (${reason}). `
+            + `Its key stops working at ${clockTime(session.link.keyExpiresAtMillis)} by itself.`,
+        ));
+
+        return;
+    }
+
+    console.error(chalk.yellow(`⚠️  Could not sign out the CLI's temporary key (${reason}).`));
+    console.error(chalk.gray('   Its private half ended with this run, so nothing can sign with it; the server stops accepting it at its expiry.'));
+}
+
+/** A moment as the operator's clock shows it, to the minute. */
+export function clockTime(millis: number): string
+{
+    const at = new Date(millis);
+
+    return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+}
+
+export function abort(err: unknown): never
 {
     console.error(chalk.red(`❌ ${err instanceof Error ? err.message : String(err)}`));
     process.exit(1);
@@ -218,6 +334,13 @@ function abort(err: unknown): never
 /**
  * Sign in, run one admin-authenticated call, and sign the ephemeral key out
  * before the command ends — on the failing path as much as the succeeding one.
+ *
+ * How the terminal comes in is chosen before any credential is asked for. An
+ * app that declares a terminal page (`GET /_auth/device/link/terminal` answers
+ * `offered: true`) lets it in through that page, by a code its browser shows,
+ * and a password is never asked; any other answer — an older server's 404, the
+ * channel off, `offered: false` — leaves the password, which cannot complete a
+ * second step.
  *
  * The sign-out cannot sit in a `finally` beside a `process.exit()`: exit ends the
  * process synchronously, so the `finally` never runs. A command that failed
@@ -228,11 +351,50 @@ function abort(err: unknown): never
  */
 export async function withAdminSession<T>(
     appUrl: string,
+    door: LinkDoor,
     run: (session: AdminSession) => Promise<T>,
 ): Promise<T>
 {
-    const session = await openAdminSession(appUrl).catch(abort);
+    const page = await readTerminalPage(appUrl).catch(abort);
 
+    if (page === null)
+    {
+        refuseUnusedCode(door);
+
+        return await runSignedIn(appUrl, await openAdminSession(appUrl).catch(abort), run);
+    }
+
+    const interrupts = watchInterrupts();
+
+    try
+    {
+        return await runSignedIn(appUrl, await openLinkedSession(appUrl, page, door, interrupts), run);
+    }
+    finally
+    {
+        interrupts.dispose();
+    }
+}
+
+/**
+ * A code was given for a page the app does not offer. Redeeming it anyway would
+ * hand a link to a server that cannot hold the key it lets in, so the code is
+ * left unused, for the page to cancel.
+ */
+function refuseUnusedCode(door: LinkDoor): void
+{
+    if (door.code !== undefined)
+    {
+        abort(new Error('This app does not offer a terminal page, so the code was not used. Cancel it on the page.'));
+    }
+}
+
+async function runSignedIn<T>(
+    appUrl: string,
+    session: AdminSession,
+    run: (session: AdminSession) => Promise<T>,
+): Promise<T>
+{
     let result: T;
 
     try
@@ -242,12 +404,47 @@ export async function withAdminSession<T>(
     catch (err)
     {
         await closeAdminSession(appUrl, session);
-        abort(err);
+        exitIfInterrupted(session);
+        abort(session.link ? inLinkedTerms(err) : err);
     }
 
     await closeAdminSession(appUrl, session);
+    exitIfInterrupted(session);
 
     return result;
+}
+
+/** Ctrl-C after the terminal was let in: signed out by now, so the exit is all that is left. */
+function exitIfInterrupted(session: AdminSession): void
+{
+    if (session.link?.signal.aborted)
+    {
+        process.exit(130);
+    }
+}
+
+/**
+ * A refusal of the one call, in what it means for a terminal let in by the
+ * page: its step-up is the browser's, carried over, and it holds no passkey.
+ */
+function inLinkedTerms(err: unknown): unknown
+{
+    if (!(err instanceof AppRefusalError))
+    {
+        return err;
+    }
+    if (err.code === 'STEP_UP_REQUIRED')
+    {
+        return new Error('The second factor proved in the browser ran out before this terminal could use it. '
+            + 'Nothing was issued. Run again, and confirm on the page right after stepping up.');
+    }
+    if (err.code === 'PASSKEY_PROOF_REQUIRED')
+    {
+        return new Error('This account has session binding on: an ops token is issued only from a browser '
+            + 'that holds your passkey. `list` and `revoke` work from here.');
+    }
+
+    return err;
 }
 
 /** Call an admin-authenticated route with the session's signature. */
@@ -266,15 +463,8 @@ export async function adminRequest(
             ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: session.link?.signal,
     });
 
-    const text = await response.text();
-    const parsed = parseJsonAnswer(text, response.status, response.statusText);
-
-    if (!response.ok)
-    {
-        throw new Error(parsed.message ?? parsed.error ?? `${response.status} ${response.statusText}`);
-    }
-
-    return parsed;
+    return await readAnswer(response);
 }

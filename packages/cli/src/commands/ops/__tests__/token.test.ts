@@ -21,7 +21,7 @@ const keychain = vi.hoisted(() => ({
 const session = vi.hoisted(() => ({
     adminRequest: vi.fn(),
     assertInteractive: vi.fn(),
-    withAdminSession: vi.fn(async (_appUrl: string, run: (s: unknown) => Promise<unknown>) =>
+    withAdminSession: vi.fn(async (_appUrl: string, _door: unknown, run: (s: unknown) => Promise<unknown>) =>
         await run({ authorization: 'Bearer x', keyId: 'k' })),
 }));
 

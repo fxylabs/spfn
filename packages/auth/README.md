@@ -5351,8 +5351,12 @@ factor, which signs nobody in. Promoting another account (`PATCH /_auth/admin/us
 and admin invitations are not asked either: they give authority to **another** account, not a
 credential of this one. Binding protects this account's sessions, not what an admin session may
 administer while it lives. An admin with binding on issues ops tokens from a browser that holds
-the passkey: the `spfn` CLI, which signs in with the password, is refused 403
-`PASSKEY_PROOF_REQUIRED` for such an account.
+the passkey. The `spfn` CLI cannot. Binding needs a passkey, not a second factor: a bound account
+with no second factor still signs in with the password, and its issuance is refused 403
+`PASSKEY_PROOF_REQUIRED`; an account enrolled in a second factor stops at the password sign-in's
+202 first, before any issuance. A terminal let in through the app's terminal page holds no passkey
+either, so its issuance is refused 403 `PASSKEY_PROOF_REQUIRED` too (`list` and `revoke` work
+from it).
 
 **The renewal page.** Once the key has run out, the backend refuses with `KeyExpiredError`, and
 for a key renewal still admits — bound, not revoked, inside its grace — the refusal says so
@@ -7733,8 +7737,9 @@ missing or non-string one, and leaves unknown/revoked/expired to verification.
 `opsRoute` comes from `@spfn/core` **0.3.0-beta.2** onwards; before that release an ops
 route spelled its own `/_ops/` prefix with `route`.
 
-Issue and manage tokens against the running app, signed in as an administrator. The CLI
-prompts for the administrator's email and password, so nothing here needs database access:
+Issue and manage tokens against the running app, signed in as an administrator, so nothing
+here needs database access. The CLI comes in through the app's terminal page when the app
+declares one (below), and otherwise prompts for the administrator's email and password:
 
 ```bash
 spfn ops token issue --name laptop --scopes 'waitlist:read' --app https://api.example.com
@@ -7756,8 +7761,10 @@ Issuing requires `authenticate`, the `ops:token:issue` permission (built-in `adm
 `superadmin` hold it) and, for an account with a second factor, a recent step-up
 (`STEP_UP_REQUIRED`, 403, otherwise); listing and revoking require
 `requireRole('admin', 'superadmin')`. The administrator seeded from `SPFN_AUTH_ADMIN_*` (see
-[Admin seeding](#admin-seeding)) signs in with a password, so this works in an app whose end
-users only sign in socially.
+[Admin seeding](#admin-seeding)) has a password, so this works in an app whose end users only
+sign in socially — once that administrator has changed the seeded password: by default the seed
+requires it, every ops-token route refuses the session until then, and the CLI's password
+sign-in names that remedy and stops. Change it in the app first.
 
 **A token borrows its issuer's authority.** The row records who issued it (`issuedBy`), and
 every verification reads that account as it is now: a token whose issuer is no longer active
@@ -7772,8 +7779,29 @@ a big enough count produces an invalid date rather than a distant one — a refu
 should answer with a message, not with whatever the driver says about a value it cannot store.
 
 SPFN authenticates a request with a JWT the client signs itself, so the CLI generates a key
-pair, hands the public half over at login, signs the one call it needs, and revokes the key
-before the command ends — on the failing path as much as the succeeding one.
+pair, hands the public half over at sign-in, signs the one call it needs, and signs the key out
+(`POST /_auth/logout`) before the command ends — on the failing path as much as the succeeding
+one.
+
+**A terminal comes in through the app's page.** A password sign-in cannot take a second step:
+an account with a second factor, signing in on the CLI's key — new on every run — is answered
+202, and the CLI stops. An app that declares a terminal page (`SPFN_AUTH_TERMINAL_LINK_PATH`)
+lets the terminal in by [device link](#device-link) instead, and the CLI asks for no password:
+it reads `GET /_auth/device/link/terminal`, prints the page's URL, reads the code the page shows
+(`Code from the page:`, or `--code <code>` where stdin is not a terminal), redeems it with a fresh
+key, prints the number to type on the page, and long-polls until the page confirms. The key it
+collects is narrowed by the page: held to ops tokens, for at most the issuer's step-up window,
+whose record it carries — so an enrolled administrator issues from the terminal within the
+window they opened in the browser. The CLI never holds more: it shows no number unless redeem
+echoes `reach: 'opsTokens'` and a `keyLifetimeMillis` within the read's `maxKeyLifetimeMillis`
+(a server that does not narrow echoes neither), and it signs the key out at once, exit 1, unless
+the approved poll carries `keyReach: 'opsTokens'` and a `keyExpiresAtMillis` within redeem's
+bound. Deploy the page before declaring it. Any other answer to the read — an older server's 404,
+`deviceLink` off, `offered: false` — leaves the password sign-in, and `--code` is refused unused.
+On a terminal let in this way, issuance is refused 403 `STEP_UP_REQUIRED` once the carried window
+has closed (step up in the browser and run again), and on an account with session binding on it
+is refused 403 `PASSKEY_PROOF_REQUIRED`: issue from a browser holding the passkey; `list` and
+`revoke` work from the terminal.
 `@spfn/auth/crypto` exports the two functions that take part (`generateKeyPair`,
 `generateClientToken`) without pulling in the auth server; it exists from **0.3.0-beta.2**,
 which is the floor the `spfn` CLI declares for this package.
