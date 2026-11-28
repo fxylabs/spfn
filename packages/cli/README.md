@@ -1328,7 +1328,8 @@ Everything in the manifest is the app's own text written to your terminal, so co
 characters in it are replaced before anything is printed.
 
 The app URL comes from `--app` or `SPFN_OPS_APP`, and it must be **https** — every one of
-these commands carries a secret, and `token issue` carries an administrator's password.
+these commands carries a secret, and `token issue` carries an administrator's password or
+the key a terminal page let in.
 `http` is accepted only against `localhost`, `127.0.0.1` and `::1`, where there is no
 network to listen on. A URL with a base path (`https://example.com/api`) is kept whole:
 both the ops calls and the administrator sign-in go through it.
@@ -1345,8 +1346,9 @@ spfn ops token store --app <url>      # hidden prompt → keychain
 spfn ops token forget --app <url>
 ```
 
-`issue`, `list` and `revoke` call the app's own admin-only routes, so the CLI prompts for
-an administrator's email and password first — no database access. A token works only while
+`issue`, `list` and `revoke` call the app's own admin-only routes, signed in as an
+administrator — no database access. How the CLI signs in is the app's choice, read before any
+credential is asked for (see below). A token works only while
 the administrator who issued it is active and may still issue tokens (`ops:token:issue`). Only the token's SHA-256
 hash is ever stored, so the secret exists in the clear once, in the issuance answer;
 `--to-keychain` delivers it without printing it.
@@ -1360,10 +1362,59 @@ pair for the command, signs the one call it needs, and signs the key out (`POST 
 before the command ends — on the failing path as much as the succeeding one. Nothing is written
 to disk.
 
+**Through the app's terminal page.** The CLI first reads `GET /_auth/device/link/terminal`.
+When the app declares a terminal page (`SPFN_AUTH_TERMINAL_LINK_PATH` in `@spfn/auth`, which
+answers `offered: true`), no password is ever asked for: the browser signs in, does whatever
+second step the account has, and lets the terminal in by device link.
+
+```
+$ spfn ops token issue --name deploy --scopes 'waitlist:read' --app http://localhost:8790
+This app lets a terminal in from its own page. In your browser, open
+   https://app.example.com/admin/terminal
+sign in, choose "Let a terminal in", and type the code it shows here.
+? Code from the page: WDJB-MJHT
+On the page, type the number 37.
+The page lets this terminal issue, list and revoke ops tokens as you, for 5 minutes.
+Waiting for the page — the code runs out at 14:32. Ctrl-C stops.
+✅ Let in (user 12) until 14:37.
+✅ Ops token issued (id 7, name "deploy")
+   …
+Signed this terminal out.
+```
+
+The page's URL is the app's own (built from its configured app URL), never `--app`. Deploy the
+page before declaring it: the CLI prints whatever URL the app names. The CLI opens it in a
+browser only from a terminal on this machine — not over SSH, not on Linux without a display —
+and only for https or a loopback address; `--no-browser` turns that off. Where stdin is not a
+terminal but the output is watched (`kubectl exec` without `-t`, a runner), pass the code as
+`--code <code>`: it shows in `ps` and in shell history, but the CLI redeems it first and a
+redeemed code answers 404 to everyone else, so what leaks is a spent code. With neither, the
+command stops before using any code, exit 1.
+
+The key the page lets in is held to ops tokens, for at most the account's step-up window, and the
+CLI never holds more. It shows no number unless the app's answer to the code holds the key to
+ops tokens for no longer than the page offered (an older server ignores the request and would
+let in a full key: press Refuse on the page); and it signs the key out at once, exit 1, if the
+collected key is not held so (a poll answered by an older instance mid-deploy). Every other end
+has its line and exit 1: a wrong number typed on the page, a refusal, the code running out, a
+code the app did not accept, a sign-in the app refuses, a step-up that ran out before issuance,
+and an account with session binding on — an ops token is then issued only from a browser holding
+the passkey; `list` and `revoke` work from the terminal. A sign-out that fails is reported with
+the time the key stops working by itself. Ctrl-C before the code is used exits 130; after it and
+before the page confirms, nothing was let in and the page can still press Refuse, exit 130; after
+it, the key is signed out first, exit 130; a second Ctrl-C exits at once. The device code, the
+key, the signed request and the account's email are never printed, and the app's text is printed
+with control characters replaced.
+
+**With a password.** Any other answer — an older server's 404, the `deviceLink` channel off,
+`offered: false` — leaves the password: the CLI prompts for an administrator's email and
+password. `--code` is then refused, unused: cancel that code on the page.
+
 A sign-in that does not yield a session the ops-token routes admit stops the command, exit 1. An
 account with a second factor, signing in from the CLI's key — new on every run — is answered
 202: the key stays inactive behind a second step a terminal cannot take, so the CLI signs nothing
-with it and has nothing to sign out. An account that must change its password, or enrol a second
+with it and has nothing to sign out; to let such an account in from a terminal, the app offers a
+terminal page (above). An account that must change its password, or enrol a second
 factor the app requires, is signed out at once, and the message names what to do in the app first.
 
 These three commands need `@spfn/auth` **0.3.0-beta.2 or later** installed in the app: the

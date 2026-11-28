@@ -16,6 +16,7 @@ import prompts from 'prompts';
 import { appAccount, resolveAppUrl } from './resolve.js';
 import { deleteOpsToken, keychainSupported, storeOpsToken } from '../../utils/ops/keychain.js';
 import { adminRequest, assertInteractive, withAdminSession } from '../../utils/ops/admin-session.js';
+import type { LinkDoor } from '../../utils/ops/terminal-link.js';
 
 interface OpsTokenSummary
 {
@@ -82,7 +83,7 @@ function resolveKeychainAccount(options: { toKeychain?: boolean; app?: string },
     return appAccount(appUrl);
 }
 
-async function issueToken(options: {
+async function issueToken(options: LinkDoor & {
     name: string;
     scopes: string;
     expiresDays: string;
@@ -102,7 +103,7 @@ async function issueToken(options: {
     const expiresInDays = resolveExpiryDays(options);
     const keychainAccount = resolveKeychainAccount(options, appUrl);
 
-    await withAdminSession(appUrl, async (session) =>
+    await withAdminSession(appUrl, options, async (session) =>
     {
         const answer = await adminRequest(appUrl, 'POST', '/_auth/ops-tokens', session, {
             name: options.name,
@@ -140,10 +141,10 @@ async function issueToken(options: {
     });
 }
 
-async function listTokens(options: { app?: string }): Promise<void>
+async function listTokens(options: LinkDoor & { app?: string }): Promise<void>
 {
     const appUrl = resolveAppUrl(options);
-    await withAdminSession(appUrl, async (session) =>
+    await withAdminSession(appUrl, options, async (session) =>
     {
         const answer = await adminRequest(appUrl, 'GET', '/_auth/ops-tokens', session);
         const records = answer.opsTokens as OpsTokenSummary[];
@@ -170,7 +171,7 @@ async function listTokens(options: { app?: string }): Promise<void>
     });
 }
 
-async function revokeToken(id: string, options: { app?: string }): Promise<void>
+async function revokeToken(id: string, options: LinkDoor & { app?: string }): Promise<void>
 {
     const tokenId = Number(id);
     if (!Number.isInteger(tokenId) || tokenId <= 0)
@@ -181,7 +182,7 @@ async function revokeToken(id: string, options: { app?: string }): Promise<void>
 
     const appUrl = resolveAppUrl(options);
 
-    await withAdminSession(appUrl, async (session) =>
+    await withAdminSession(appUrl, options, async (session) =>
     {
         const answer = await adminRequest(appUrl, 'DELETE', `/_auth/ops-tokens/${tokenId}`, session);
         const record = answer.opsToken as OpsTokenSummary;
@@ -230,29 +231,40 @@ async function forgetToken(options: { app?: string }): Promise<void>
     console.log(chalk.green(`✅ Removed the keychain item for ${appAccount(appUrl)}.`));
 }
 
+/**
+ * The flags of a command that signs in: they apply where the app lets a
+ * terminal in through its own page, and are refused or unused otherwise.
+ */
+function withTerminalPageOptions(command: Command): Command
+{
+    return command
+        .option('--code <code>', "the code from the app's terminal page, where this run has no terminal to type it into")
+        .option('--no-browser', "print the app's terminal page without opening it");
+}
+
 export function buildTokenCommand(): Command
 {
     const token = new Command('token')
         .description('Issue, list, revoke, and store ops tokens');
 
-    token.command('issue')
+    withTerminalPageOptions(token.command('issue')
         .description('Issue a token, signed in as an administrator (the secret is shown once, or stored with --to-keychain)')
         .requiredOption('--name <name>', 'operator-facing label')
         .requiredOption('--scopes <scopes>', "comma-separated scopes ('*' grants all)")
         .option('--expires-days <days>', 'days until expiry', '90')
         .option('--no-expiry', 'issue a non-expiring token')
         .option('--to-keychain', 'store directly in the macOS keychain instead of printing')
-        .option('--app <url>', 'app URL')
+        .option('--app <url>', 'app URL'))
         .action(issueToken);
 
-    token.command('list')
+    withTerminalPageOptions(token.command('list')
         .description('List issued tokens (never shows secrets)')
-        .option('--app <url>', 'app URL')
+        .option('--app <url>', 'app URL'))
         .action(listTokens);
 
-    token.command('revoke <id>')
+    withTerminalPageOptions(token.command('revoke <id>')
         .description('Revoke a token by id')
-        .option('--app <url>', 'app URL')
+        .option('--app <url>', 'app URL'))
         .action(revokeToken);
 
     token.command('store')

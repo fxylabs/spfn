@@ -49,6 +49,9 @@ import { adminRequest, withAdminSession } from '../ops/admin-session.js';
 
 const APP = 'http://app.test';
 
+/** No `--code`: with no terminal page offered, the password is the way in. */
+const PASSWORD_DOOR = { browser: false };
+
 /** Everything the command did, requests and the exit alike, in order. */
 let trace: string[];
 let lastAuthorization: string | null;
@@ -108,11 +111,12 @@ describe('withAdminSession', () =>
             ? new Response(JSON.stringify({ token: 'spfn_ops_secret' }), { status: 200 })
             : ok());
 
-        const answer = await withAdminSession(APP, async session =>
+        const answer = await withAdminSession(APP, PASSWORD_DOOR, async session =>
             adminRequest(APP, 'POST', '/_auth/ops-tokens', session, { name: 'laptop' }));
 
         expect(answer.token).toBe('spfn_ops_secret');
         expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
             'POST /_auth/login',
             'POST /_auth/ops-tokens',
             'POST /_auth/logout',
@@ -129,7 +133,7 @@ describe('withAdminSession', () =>
             ? new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 })
             : ok());
 
-        await expect(withAdminSession(APP, async session =>
+        await expect(withAdminSession(APP, PASSWORD_DOOR, async session =>
             adminRequest(APP, 'POST', '/_auth/ops-tokens', session, { name: 'laptop' })))
             .rejects.toThrow('process.exit');
 
@@ -138,6 +142,7 @@ describe('withAdminSession', () =>
         // The sign-out comes before the exit. Under a real `process.exit` there is
         // no "after" to run in, which is the whole point of the ordering.
         expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
             'POST /_auth/login',
             'POST /_auth/ops-tokens',
             'POST /_auth/logout',
@@ -151,7 +156,7 @@ describe('withAdminSession', () =>
             ? new Response(JSON.stringify({ message: 'Insufficient role' }), { status: 403 })
             : ok());
 
-        await expect(withAdminSession(APP, async session =>
+        await expect(withAdminSession(APP, PASSWORD_DOOR, async session =>
             adminRequest(APP, 'POST', '/_auth/ops-tokens', session, { name: 'laptop' })))
             .rejects.toThrow('process.exit');
 
@@ -163,15 +168,16 @@ describe('withAdminSession', () =>
         Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
         serve(ok);
 
-        await expect(withAdminSession(APP, async () => 'unreachable'))
+        await expect(withAdminSession(APP, PASSWORD_DOOR, async () => 'unreachable'))
             .rejects.toThrow('process.exit');
 
         expect(exitCode).toBe(1);
 
-        // Nothing was sent to the application: the refusal comes before the
-        // sign-in, not after a password was typed into a run that cannot read
-        // one. (The trace holds more than one `exit` only because this test's
-        // stub lets execution continue past the first; a real exit ends there.)
-        expect(trace.filter(entry => entry !== 'exit')).toEqual([]);
+        // Nothing but the public read of the terminal page was sent to the
+        // application: the refusal comes before the sign-in, not after a
+        // password was typed into a run that cannot read one. (The trace holds
+        // more than one `exit` only because this test's stub lets execution
+        // continue past the first; a real exit ends there.)
+        expect(trace.filter(entry => entry !== 'exit')).toEqual(['GET /_auth/device/link/terminal']);
     });
 });

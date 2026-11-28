@@ -40,7 +40,7 @@ import { buildTokenCommand } from '../token.js';
 let trace: string[];
 let exitCode: number | undefined;
 
-function serve(login: Response): void
+function serve(login: Response, logout = new Response(null, { status: 204 })): void
 {
     vi.stubGlobal('fetch', async (input: URL | string, init?: RequestInit) =>
     {
@@ -53,10 +53,12 @@ function serve(login: Response): void
         }
 
         return path === '/_auth/logout'
-            ? new Response(null, { status: 204 })
-            : new Response(JSON.stringify({ message: 'Refused' }), { status: 403 });
+            ? logout
+            : new Response(JSON.stringify({ message: 'Refused\u001b[2J' }), { status: 403 });
     });
 }
+
+const signedIn = () => new Response(JSON.stringify({ mfaRequired: false, userId: '1' }), { status: 200 });
 
 async function issue(): Promise<void>
 {
@@ -107,7 +109,7 @@ describe('spfn ops token issue, signed in with a password', () =>
         await expect(issue()).rejects.toThrow('process.exit');
 
         expect(exitCode).toBe(1);
-        expect(trace).toEqual(['POST /_auth/login', 'exit']);
+        expect(trace).toEqual(['GET /_auth/device/link/terminal', 'POST /_auth/login', 'exit']);
         expect(printedErrors()).toMatch(/second step/);
     });
 
@@ -126,7 +128,28 @@ describe('spfn ops token issue, signed in with a password', () =>
         await expect(issue()).rejects.toThrow('process.exit');
 
         expect(exitCode).toBe(1);
-        expect(trace).toEqual(['POST /_auth/login', 'POST /_auth/logout', 'exit']);
+        expect(trace).toEqual(['GET /_auth/device/link/terminal', 'POST /_auth/login', 'POST /_auth/logout', 'exit']);
         expect(printedErrors()).toMatch(remedy);
+    });
+
+    it('P1: the app\'s refusal is printed cleaned of what a terminal would act on', async () =>
+    {
+        serve(signedIn());
+
+        await expect(issue()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(printedErrors()).toContain('Refused?[2J');
+        expect(printedErrors()).not.toContain('\u001b');
+    });
+
+    it('P2: a failed sign-out\'s reason is printed cleaned', async () =>
+    {
+        serve(signedIn(), new Response(JSON.stringify({ message: 'down\u001b]0;title\u0007' }), { status: 503 }));
+
+        await expect(issue()).rejects.toThrow('process.exit');
+
+        expect(printedErrors()).toContain('Could not sign out the CLI\'s temporary key (down?]0;title?)');
+        expect(printedErrors()).not.toContain('\u001b');
     });
 });
