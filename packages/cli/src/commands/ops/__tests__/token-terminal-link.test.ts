@@ -27,6 +27,23 @@ const spawn = vi.hoisted(() => vi.fn(() => ({ on: () => ({ unref: () => undefine
 vi.mock('prompts', () => ({ default: prompt }));
 vi.mock('node:child_process', async original => ({ ...await original<object>(), spawn }));
 
+// The poll loop sleeps with `node:timers/promises`, which fake timers do not
+// reach; routed through the global `setTimeout`, a row's fake clock drives it.
+vi.mock('node:timers/promises', async original => ({
+    ...await original<object>(),
+    setTimeout: (millis: number, value: unknown, options: { signal?: AbortSignal } = {}) =>
+        new Promise((resolve, reject) =>
+        {
+            const timer = setTimeout(() => resolve(value), millis);
+
+            options.signal?.addEventListener('abort', () =>
+            {
+                clearTimeout(timer);
+                reject(new DOMException('aborted', 'AbortError'));
+            }, { once: true });
+        }),
+}));
+
 vi.mock('../../../utils/ops/auth-crypto.js', () => ({
     loadAuthCrypto: async () => ({
         generateKeyPair: () => ({
@@ -55,6 +72,8 @@ type Handler = (body: any, init: RequestInit) => Response | Promise<Response>;
 
 /** Every request the run made, and its exit, in order. */
 let trace: string[];
+/** When each poll was sent, by the row's clock. */
+let pollTimes: number[];
 let exitCode: number | undefined;
 let routes: Record<string, Handler>;
 let redeemBody: any;
@@ -96,6 +115,10 @@ function serve(): void
         const body = init.body ? JSON.parse(String(init.body)) : undefined;
 
         trace.push(route);
+        if (route === 'POST /_auth/device/link/poll')
+        {
+            pollTimes.push(Date.now());
+        }
         if (route === 'POST /_auth/device/link/redeem')
         {
             redeemBody = body;
@@ -146,6 +169,48 @@ function printed(): string
     ].join('\n');
 }
 
+/**
+ * Run the command on a fake clock, a second at a time, until it ends. A loop
+ * that never ends — a poll past the bound, asked again forever — fails here
+ * rather than hanging the row.
+ */
+async function issueOnFakeClock(): Promise<void>
+{
+    let settled = false;
+    const run = issue();
+    const settle = () =>
+    {
+        settled = true;
+    };
+
+    run.then(settle, settle);
+
+    for (let second = 0; !settled; second += 1)
+    {
+        if (second > 900)
+        {
+            throw new Error('the run was still going after 15 minutes of fake time');
+        }
+
+        await vi.advanceTimersByTimeAsync(1000);
+    }
+
+    await run;
+}
+
+const NOW = Date.UTC(2027, 1, 26, 5, 20);
+
+/** Redeem's answer, on a row's fake clock: the code runs out `expiresIn` from now. */
+const redeemed = (expiresIn = 600_000) => () => json({
+    deviceCode: DEVICE_CODE, matchNumber: 73, expiresAtMillis: NOW + expiresIn,
+    intervalMillis: 5000, reach: 'opsTokens', keyLifetimeMillis: LIFETIME,
+});
+
+const approvedNow = () => json({
+    status: 'approved', mfaRequired: false, userId: '12', publicId: 'pub-12',
+    passwordChangeRequired: false, keyReach: 'opsTokens', keyExpiresAtMillis: Date.now() + LIFETIME,
+});
+
 /** The operator's clock, as the CLI prints a time. */
 function clockOf(millis: number): string
 {
@@ -165,6 +230,7 @@ const FULL_RUN = [
 beforeEach(() =>
 {
     trace = [];
+    pollTimes = [];
     exitCode = undefined;
     redeemBody = undefined;
     routes = defaultRoutes();
@@ -196,6 +262,7 @@ beforeEach(() =>
 
 afterEach(() =>
 {
+    vi.useRealTimers();
     Object.defineProperty(process, 'platform', { value: PLATFORM, configurable: true });
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -443,21 +510,17 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         { setting: 'Linux without a display', env: {}, extra: [] },
         { setting: 'an SSH session', env: { DISPLAY: ':0', SSH_CONNECTION: '10.0.0.1 22 10.0.0.2 22' }, extra: [] },
         { setting: '--no-browser', env: { DISPLAY: ':0' }, extra: ['--no-browser'] },
-        { setting: 'a page on plain http to another host', env: { DISPLAY: ':0' }, extra: [], pageUrl: 'http://app.example.com/t' },
-    ])('K10: $setting announces the page and opens no browser', async ({ env, extra, pageUrl }) =>
+    ])('K10: $setting announces the page and opens no browser', async ({ env, extra }) =>
     {
         Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
         for (const [name, value] of Object.entries(env))
         {
             vi.stubEnv(name, value);
         }
-        routes['GET /_auth/device/link/terminal'] = () => json({
-            offered: true, pageUrl: pageUrl ?? PAGE_URL, reach: 'opsTokens', maxKeyLifetimeMillis: LIFETIME,
-        });
 
         await issue(extra);
 
-        expect(printed()).toContain(pageUrl ?? PAGE_URL);
+        expect(printed()).toContain(PAGE_URL);
         expect(spawn).not.toHaveBeenCalled();
     });
 
@@ -537,15 +600,21 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(printed()).not.toContain('\u001b');
     });
 
-    it('K14: an offer that names no usable maximum lifetime stops before any code is read', async () =>
+    it.each([
+        { answer: 'no maximum lifetime', maxKeyLifetimeMillis: undefined },
+    ])('K14: an offer with $answer stops before any code is read, and says what to check', async ({ maxKeyLifetimeMillis }) =>
     {
-        routes['GET /_auth/device/link/terminal'] = () => json({ offered: true, pageUrl: PAGE_URL, reach: 'opsTokens' });
+        routes['GET /_auth/device/link/terminal'] = () => json({
+            offered: true, pageUrl: PAGE_URL, reach: 'opsTokens', maxKeyLifetimeMillis,
+        });
 
         await expect(issue()).rejects.toThrow('process.exit');
 
         expect(exitCode).toBe(1);
         expect(trace).toEqual(['GET /_auth/device/link/terminal', 'exit']);
         expect(prompt).not.toHaveBeenCalled();
+        expect(printed()).toContain('its terminal read is answering something this CLI cannot use. '
+            + 'Whoever runs the app: check SPFN_AUTH_TERMINAL_LINK_PATH, and what sits in front of the app.');
     });
 
     it('K12: a failed sign-out names when the key stops working by itself, and the run still succeeds', async () =>
@@ -558,5 +627,211 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(printed()).toContain(
             `Could not sign this terminal out (down?]0;title?). Its key stops working at ${clockOf(LINK_EXPIRES + LIFETIME)} by itself.`,
         );
+    });
+
+    it('K15: a network error on one poll is asked again, after redeem\'s interval', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () =>
+        {
+            if (pollTimes.length === 1)
+            {
+                throw new TypeError('fetch failed');
+            }
+
+            return approvedNow();
+        };
+
+        await issueOnFakeClock();
+
+        expect(exitCode).toBeUndefined();
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            'POST /_auth/device/link/poll',
+            'POST /_auth/device/link/poll',
+            'POST /_auth/ops-tokens',
+            'POST /_auth/logout',
+        ]);
+        expect(pollTimes[1] - pollTimes[0]).toBe(5000);
+    });
+
+    it.each([
+        {
+            answer: 'a 429 with Retry-After', wait: 7000,
+            respond: () => new Response(JSON.stringify({ message: 'slow down' }), { status: 429, headers: { 'Retry-After': '7' } }),
+        },
+        {
+            answer: 'a proxy\'s 502 that is not JSON', wait: 5000,
+            respond: () => new Response('<html>Bad Gateway</html>', { status: 502 }),
+        },
+    ])('K15: $answer on a poll is asked again after $wait ms', async ({ respond, wait }) =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () => pollTimes.length === 1 ? respond() : approvedNow();
+
+        await issueOnFakeClock();
+
+        expect(exitCode).toBeUndefined();
+        expect(trace.filter(route => route === 'POST /_auth/device/link/poll')).toHaveLength(2);
+        expect(pollTimes[1] - pollTimes[0]).toBe(wait);
+    });
+
+    it('K15: polls that keep failing stop at the code\'s expiry, with its line, and none starts after it', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed(12_000);
+        routes['POST /_auth/device/link/poll'] = () =>
+        {
+            throw new TypeError('fetch failed');
+        };
+
+        await expect(issueOnFakeClock()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(pollTimes).toEqual([NOW, NOW + 5000, NOW + 10_000]);
+        expect(trace.slice(-2)).toEqual(['POST /_auth/device/link/poll', 'exit']);
+        expect(printed()).toContain('The code ran out, or the page\'s session ended, before this terminal was let in.');
+    });
+
+    it.each([
+        { signOut: 'signs the key out', respond: () => new Response(null, { status: 204 }) },
+        { signOut: 'is told there was nothing to sign out (401)', respond: () => refusal(401, 'InvalidKeyError') },
+    ])('K16: a link found spent after a lost answer $signOut, and says the terminal may have been let in', async ({ respond }) =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        let logoutAuthorization: unknown;
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () =>
+        {
+            if (pollTimes.length === 1)
+            {
+                throw new TypeError('fetch failed');
+            }
+
+            return refusal(404, 'DeviceLinkNotFoundError');
+        };
+        routes['POST /_auth/logout'] = (_body, init) =>
+        {
+            logoutAuthorization = new Headers(init.headers).get('Authorization');
+
+            return respond();
+        };
+
+        await expect(issueOnFakeClock()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            'POST /_auth/device/link/poll',
+            'POST /_auth/device/link/poll',
+            'POST /_auth/logout',
+            'exit',
+        ]);
+        expect(logoutAuthorization).toBe(`Bearer ${SIGNED_TOKEN}`);
+        expect(printed()).toContain('The connection dropped while the page\'s answer was on its way. '
+            + 'If this terminal was let in, it has been signed out. Run the command again.');
+        expect(printed()).not.toContain('Could not sign this terminal out');
+    });
+
+    it('K16: a 404 on the first poll, with no answer lost before it, signs nothing out', async () =>
+    {
+        routes['POST /_auth/device/link/poll'] = () => refusal(404, 'DeviceLinkNotFoundError');
+
+        await expect(issue()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            'POST /_auth/device/link/poll',
+            'exit',
+        ]);
+    });
+
+    it('K17: a refusal that is not JSON prints its status text cleaned', async () =>
+    {
+        const real = globalThis.fetch;
+        vi.stubGlobal('fetch', async (input: URL | string, init: RequestInit = {}) =>
+        {
+            if (new URL(String(input)).pathname === '/_auth/device/link/redeem')
+            {
+                trace.push('POST /_auth/device/link/redeem');
+
+                return { ok: false, status: 502, statusText: 'Bad\u001b[2J\u001b]0;pwned\u0007', text: async () => '<html>' };
+            }
+
+            return real(input, init);
+        });
+
+        await expect(issue()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace).toEqual(['GET /_auth/device/link/terminal', 'POST /_auth/device/link/redeem', 'exit']);
+        expect(printed()).toContain('The app answered 502 Bad?[2J?]0;pwned? with something that is not JSON.');
+        expect(printed()).not.toContain('\u001b');
+    });
+
+    it('K18: a pending answer with no interval waits redeem\'s before polling again', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () => pollTimes.length === 1 ? json({ status: 'pending' }) : approvedNow();
+
+        await issueOnFakeClock();
+
+        expect(exitCode).toBeUndefined();
+        expect(pollTimes[1] - pollTimes[0]).toBe(5000);
+    });
+
+    it('K19: a signal while check 3 signs the key out exits 130 once signed out', async () =>
+    {
+        const signingOut = deferred();
+        let signedOut!: (response: Response) => void;
+        routes['POST /_auth/device/link/poll'] = () => json({
+            status: 'approved', mfaRequired: false, userId: '12', publicId: 'pub-12', passwordChangeRequired: false,
+            keyExpiresAtMillis: LINK_EXPIRES + LIFETIME,
+        });
+        routes['POST /_auth/logout'] = () => new Promise<Response>((resolve) =>
+        {
+            signedOut = resolve;
+            signingOut.resolve();
+        });
+
+        const run = issue();
+        await signingOut.promise;
+        process.emit('SIGINT');
+        signedOut(new Response(null, { status: 204 }));
+
+        await expect(run).rejects.toThrow('process.exit');
+        expect(exitCode).toBe(130);
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            'POST /_auth/device/link/poll',
+            'POST /_auth/logout',
+            'exit',
+        ]);
+    });
+
+    it('K20: a page on plain http to another host is printed with why it is not opened, and the run goes on', async () =>
+    {
+        Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+        vi.stubEnv('DISPLAY', ':0');
+        routes['GET /_auth/device/link/terminal'] = () => json({
+            offered: true, pageUrl: 'http://app.example.com/t', reach: 'opsTokens', maxKeyLifetimeMillis: LIFETIME,
+        });
+
+        await issue();
+
+        expect(exitCode).toBeUndefined();
+        expect(trace).toEqual(FULL_RUN);
+        expect(printed()).toContain('http://app.example.com/t');
+        expect(printed()).toContain('This page is plain http to another machine, so it is not opened here: '
+            + 'the CLI refuses such an address for --app.');
+        expect(spawn).not.toHaveBeenCalled();
     });
 });

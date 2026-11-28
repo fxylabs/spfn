@@ -46,27 +46,56 @@ export interface LinkedSession
 }
 
 /**
- * The app refused a request. The message is the app's, made terminal-safe here,
- * where it enters the CLI: whatever prints the error later prints only that.
+ * An answer the CLI cannot use: an HTTP status it reads, and the message made
+ * terminal-safe here, where it enters the CLI — whatever prints the error later
+ * prints only that. Thrown as is for an answer that is not JSON, which is what
+ * a proxy or load balancer in front of the app sends.
  */
-export class AppRefusalError extends Error
+export class AppAnswerError extends Error
 {
     readonly status: number;
+    /** How long the answer's `Retry-After` asks the client to wait, where it carries one. */
+    readonly retryAfterMillis?: number;
+
+    constructor(status: number, message: string, retryAfter?: string | null)
+    {
+        super(plain(message));
+        this.name = 'AppAnswerError';
+        this.status = status;
+        this.retryAfterMillis = millisUntilRetry(retryAfter);
+    }
+}
+
+/** The app refused a request, in its own JSON error body. */
+export class AppRefusalError extends AppAnswerError
+{
     /** The error class the app names (`__type`). */
     readonly type?: string;
     /** The app's stable code, where the error has one (`STEP_UP_REQUIRED`). */
     readonly code?: string;
     readonly details?: Record<string, unknown>;
 
-    constructor(status: number, statusText: string, parsed: any)
+    constructor(status: number, statusText: string, parsed: any, retryAfter?: string | null)
     {
-        super(plain(String(parsed.message ?? parsed.error ?? `${status} ${statusText}`)));
+        super(status, String(parsed.message ?? parsed.error ?? `${status} ${statusText}`), retryAfter);
         this.name = 'AppRefusalError';
-        this.status = status;
         this.type = parsed.__type;
         this.code = parsed.code;
         this.details = parsed.details;
     }
+}
+
+/** `Retry-After` as milliseconds from now: whole seconds, or an HTTP date. */
+function millisUntilRetry(retryAfter?: string | null): number | undefined
+{
+    if (!retryAfter)
+    {
+        return undefined;
+    }
+
+    const at = /^\d+$/.test(retryAfter) ? Date.now() + Number(retryAfter) * 1000 : Date.parse(retryAfter);
+
+    return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
 }
 
 /** The part of `@spfn/auth`'s `LoginResult` that says whether it is a usable session. */
@@ -83,9 +112,30 @@ interface LoginResult
  *
  * A proxy or load balancer in front of the app answers an error with HTML, and
  * `JSON.parse` on that raises a parser's complaint about a `<` — which tells an
- * operator nothing about what went wrong. The status is what matters there.
+ * operator nothing about what went wrong. The status is what matters there, and
+ * its reason phrase is the server's text like any other.
  */
-function parseJsonAnswer(text: string, status: number, statusText: string): any
+async function readAnswer(response: Response): Promise<any>
+{
+    const text = await response.text();
+    const retryAfter = response.headers?.get('retry-after');
+    const parsed = parseJson(text);
+
+    if (parsed === undefined)
+    {
+        throw new AppAnswerError(response.status,
+            `The app answered ${response.status} ${response.statusText} with something that is not JSON.`, retryAfter);
+    }
+    if (!response.ok)
+    {
+        throw new AppRefusalError(response.status, response.statusText, parsed, retryAfter);
+    }
+
+    return parsed;
+}
+
+/** The answer's JSON, `{}` for an empty body, `undefined` for one that is not JSON. */
+function parseJson(text: string): any
 {
     if (!text)
     {
@@ -98,7 +148,7 @@ function parseJsonAnswer(text: string, status: number, statusText: string): any
     }
     catch
     {
-        throw new Error(`The app answered ${status} ${statusText} with something that is not JSON.`);
+        return undefined;
     }
 }
 
@@ -120,15 +170,7 @@ export async function postJson(
         signal,
     });
 
-    const text = await response.text();
-    const parsed = parseJsonAnswer(text, response.status, response.statusText);
-
-    if (!response.ok)
-    {
-        throw new AppRefusalError(response.status, response.statusText, parsed);
-    }
-
-    return parsed;
+    return await readAnswer(response);
 }
 
 /**
@@ -257,7 +299,7 @@ export async function closeAdminSession(appUrl: string, session: AdminSession): 
     }
 }
 
-function warnStillSignedIn(session: AdminSession, err: unknown): void
+export function warnStillSignedIn(session: AdminSession, err: unknown): void
 {
     const reason = err instanceof Error ? err.message : String(err);
 
@@ -424,13 +466,5 @@ export async function adminRequest(
         signal: session.link?.signal,
     });
 
-    const text = await response.text();
-    const parsed = parseJsonAnswer(text, response.status, response.statusText);
-
-    if (!response.ok)
-    {
-        throw new AppRefusalError(response.status, response.statusText, parsed);
-    }
-
-    return parsed;
+    return await readAnswer(response);
 }

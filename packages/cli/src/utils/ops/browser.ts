@@ -10,13 +10,12 @@
  */
 
 import { spawn } from 'node:child_process';
+import { transportRefusalOf } from '../../surface/transport.js';
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-
-/** https, or http to this machine itself. */
-function worthOpening(url: URL): boolean
+/** https, or http to this machine itself: the addresses `--app` accepts. */
+export function worthOpening(url: URL): boolean
 {
-    return url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname));
+    return transportRefusalOf(url) === null;
 }
 
 /** A person at a terminal, on this machine, with somewhere to show a window. */

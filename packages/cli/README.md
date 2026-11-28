@@ -1385,7 +1385,9 @@ Signed this terminal out.
 The page's URL is the app's own (built from its configured app URL), never `--app`. Deploy the
 page before declaring it: the CLI prints whatever URL the app names. The CLI opens it in a
 browser only from a terminal on this machine — not over SSH, not on Linux without a display —
-and only for https or a loopback address; `--no-browser` turns that off. Where stdin is not a
+and only for https or a loopback address — a page on plain http to another host is printed with
+a line saying it is not opened, since the CLI refuses such an address for `--app`, and the run
+goes on; `--no-browser` turns that off. Where stdin is not a
 terminal but the output is watched (`kubectl exec` without `-t`, a runner), pass the code as
 `--code <code>`: it shows in `ps` and in shell history, but the CLI redeems it first and a
 redeemed code answers 404 to everyone else, so what leaks is a spent code. With neither, the
@@ -1395,7 +1397,15 @@ The key the page lets in is held to ops tokens, for at most the account's step-u
 CLI never holds more. It shows no number unless the app's answer to the code holds the key to
 ops tokens for no longer than the page offered (an older server ignores the request and would
 let in a full key: press Refuse on the page); and it signs the key out at once, exit 1, if the
-collected key is not held so (a poll answered by an older instance mid-deploy). Every other end
+collected key is not held so (a poll answered by an older instance mid-deploy). A poll that gets
+no answer — a network error, as a long poll cut by a proxy or a deploy reaches the terminal, a 429
+or a 5xx — is sent again after `Retry-After` where the answer carries one, else the interval the
+app gave with the code, and none is sent once the code has run out. The page's approval registers
+the key, so when a poll after such a lost answer finds the code spent, the CLI signs out the key
+it holds (best effort; a 401 means there was nothing to sign out), says so, exit 1. An offer that
+names no usable page, reach and key lifetime stops the command, exit 1, before any password is
+asked: whoever runs the app checks `SPFN_AUTH_TERMINAL_LINK_PATH` and what sits in front of the
+app. Every other end
 has its line and exit 1: a wrong number typed on the page, a refusal, the code running out, a
 code the app did not accept, a sign-in the app refuses, a step-up that ran out before issuance,
 and an account with session binding on — an ops token is then issued only from a browser holding

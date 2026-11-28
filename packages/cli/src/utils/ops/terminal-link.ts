@@ -22,6 +22,12 @@
  *    redeem's bound, or the key is signed out at once — the poll can land on
  *    an older instance mid-deploy.
  *
+ * The long poll meets what any long poll meets: a proxy or load balancer cuts
+ * it, a deploy resets it, the app sheds load. Each of those is asked again,
+ * after the interval, until the code runs out. An answer lost that way may
+ * have been the page's approval, which registers the key in its own
+ * transaction, so a run that then finds the link spent signs its key out.
+ *
  * Never printed: the device code, the private key, the signed request token,
  * and the approved answer's email. The app's text reaches the terminal only
  * cleaned (`AppRefusalError`).
@@ -32,9 +38,18 @@ import chalk from 'chalk';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { loadAuthCrypto, type ClientKeyPair } from './auth-crypto.js';
 import { joinUrl } from './client.js';
-import { openInBrowser } from './browser.js';
+import { openInBrowser, worthOpening } from './browser.js';
 import { plain } from './plain.js';
-import { AppRefusalError, abort, clockTime, closeAdminSession, postJson, type AdminSession } from './admin-session.js';
+import {
+    AppAnswerError,
+    AppRefusalError,
+    abort,
+    clockTime,
+    closeAdminSession,
+    postJson,
+    warnStillSignedIn,
+    type AdminSession,
+} from './admin-session.js';
 
 /** How the command was told to come in, from its flags. */
 export interface LinkDoor
@@ -57,8 +72,21 @@ interface RedeemedLink
     deviceCode: string;
     matchNumber: number;
     expiresAtMillis: number;
+    /** How long to wait between polls, unless an answer says otherwise. */
+    intervalMillis: number;
     keyLifetimeMillis: number;
 }
+
+/** One poll's outcome: the page's answer, or how long to wait before asking again. */
+type PollTurn =
+    | { answer: any }
+    | { waitMillis: number; lost: boolean };
+
+/** A poll after a lost answer found the link spent: the lost answer may have let this terminal in. */
+class LostAnswerError extends Error
+{}
+
+const LOST_ANSWER = 'The connection dropped while the page\'s answer was on its way.';
 
 /** Ctrl-C while the terminal is coming in; see `watchInterrupts`. */
 export interface Interrupts
@@ -70,6 +98,8 @@ export interface Interrupts
 }
 
 const NARROWED_REACH = 'opsTokens';
+
+const CODE_RAN_OUT = 'The code ran out, or the page\'s session ended, before this terminal was let in.';
 
 /**
  * How long one poll asks the server to hold it while the page has not
@@ -100,7 +130,9 @@ export async function readTerminalPage(appUrl: string): Promise<TerminalPage | n
 
     if (!usable)
     {
-        throw new Error('The app offers a terminal page, but its answer names no usable page, reach and key lifetime.');
+        throw new Error('The app offers a terminal page, but its answer names no usable page, reach and key lifetime: '
+            + 'its terminal read is answering something this CLI cannot use. Whoever runs the app: check '
+            + 'SPFN_AUTH_TERMINAL_LINK_PATH, and what sits in front of the app.');
     }
 
     return { pageUrl: pageUrl!, maxKeyLifetimeMillis: answer.maxKeyLifetimeMillis };
@@ -159,17 +191,22 @@ export async function openLinkedSession(
 
     const code = await readCode(page, door);
     const keyPair = generateKeyPair('ES256');
+    const sign = (): AdminSession => ({
+        authorization: `Bearer ${generateClientToken({ keyId: keyPair.keyId }, keyPair.privateKey, keyPair.algorithm, {
+            expiresIn: '5m',
+        })}`,
+        keyId: keyPair.keyId,
+    });
 
     interrupts.redeemed = true;
 
     const link = await redeem(appUrl, code, keyPair, page, interrupts.signal).catch(leaveUncollected(interrupts));
-    const approved = await collect(appUrl, link, interrupts.signal).catch(leaveUncollected(interrupts));
-    const token = generateClientToken({ keyId: keyPair.keyId }, keyPair.privateKey, keyPair.algorithm, {
-        expiresIn: '5m',
-    });
-    const signed: AdminSession = { authorization: `Bearer ${token}`, keyId: keyPair.keyId };
+    const approved = await collect(appUrl, link, interrupts.signal)
+        .catch(signOutAfterLostAnswer(appUrl, sign, link, interrupts.signal))
+        .catch(leaveUncollected(interrupts));
+    const signed = sign();
 
-    await refuseUnheldKey(appUrl, signed, approved, link);
+    await refuseUnheldKey(appUrl, signed, approved, link, interrupts.signal);
     console.log(chalk.green(`✅ Let in (user ${plain(String(approved.userId))}) until ${clockTime(approved.keyExpiresAtMillis)}.`));
 
     return { ...signed, link: { signal: interrupts.signal, keyExpiresAtMillis: approved.keyExpiresAtMillis } };
@@ -181,7 +218,12 @@ function announcePage(page: TerminalPage, door: LinkDoor): void
     console.log(chalk.bold(`   ${page.pageUrl.href}`));
     console.log('sign in, choose "Let a terminal in", and type the code it shows here.');
 
-    if (door.browser)
+    if (!worthOpening(page.pageUrl))
+    {
+        console.log(chalk.yellow('This page is plain http to another machine, so it is not opened here: '
+            + 'the CLI refuses such an address for --app.'));
+    }
+    else if (door.browser)
     {
         openInBrowser(page.pageUrl);
     }
@@ -246,7 +288,8 @@ async function redeem(
     const narrowed = answer.reach === NARROWED_REACH
         && Number.isInteger(answer.keyLifetimeMillis) && answer.keyLifetimeMillis > 0
         && answer.keyLifetimeMillis <= page.maxKeyLifetimeMillis
-        && Number.isInteger(answer.expiresAtMillis);
+        && Number.isInteger(answer.expiresAtMillis)
+        && Number.isInteger(answer.intervalMillis) && answer.intervalMillis > 0;
 
     if (!narrowed)
     {
@@ -278,26 +321,91 @@ function announceNumber(link: RedeemedLink): void
     console.log(chalk.gray(`Waiting for the page — the code runs out at ${clockTime(link.expiresAtMillis)}. Ctrl-C stops.`));
 }
 
-/** Long-poll until the page has answered. */
+/**
+ * Long-poll until the page has answered. A poll that did not reach an answer —
+ * a network error, a 429, a 5xx — is asked again like a pending one, and no
+ * poll starts once redeem's expiry has passed.
+ */
 async function collect(appUrl: string, link: RedeemedLink, signal: AbortSignal): Promise<any>
 {
-    let answer;
+    let lost = false;
 
-    do
+    for (;;)
     {
-        answer = await postJson(appUrl, '/_auth/device/link/poll', {
+        const turn: PollTurn = await postJson(appUrl, '/_auth/device/link/poll', {
             deviceCode: link.deviceCode,
             waitMillis: POLL_WAIT_MILLIS,
-        }, undefined, signal).catch(inPollTerms);
+        }, undefined, signal).then(answered(link), setback(link, signal, lost));
 
-        if (answer.status === 'pending' && answer.intervalMillis > 0)
+        if ('answer' in turn)
         {
-            await sleep(answer.intervalMillis, undefined, { signal });
+            return turn.answer;
         }
-    }
-    while (answer.status === 'pending');
 
-    return answer;
+        lost ||= turn.lost;
+        await pollAgainAfter(turn.waitMillis, link, signal);
+    }
+}
+
+/** A pending answer waits its own interval — `0` is "ask again now" — or, carrying none, redeem's. */
+function answered(link: RedeemedLink): (answer: any) => PollTurn
+{
+    return (answer) =>
+    {
+        if (answer.status !== 'pending')
+        {
+            return { answer };
+        }
+
+        const waitMillis = Number.isInteger(answer.intervalMillis) && answer.intervalMillis >= 0
+            ? answer.intervalMillis
+            : link.intervalMillis;
+
+        return { waitMillis, lost: false };
+    };
+}
+
+/**
+ * A poll that failed. A network error, a 429 and a 5xx are asked again, after
+ * `Retry-After` where the answer carries one, else redeem's interval; a network
+ * error and a 5xx may have lost the page's answer on its way. Anything else is
+ * what the page did — unless an answer was lost before it and the link is now
+ * spent, which is what a lost approval leaves behind.
+ */
+function setback(link: RedeemedLink, signal: AbortSignal, lost: boolean): (err: unknown) => PollTurn
+{
+    return (err) =>
+    {
+        if (signal.aborted)
+        {
+            throw err;
+        }
+        if (!(err instanceof AppAnswerError))
+        {
+            return { waitMillis: link.intervalMillis, lost: true };
+        }
+        if (err.status === 429 || err.status >= 500)
+        {
+            return { waitMillis: err.retryAfterMillis ?? link.intervalMillis, lost: err.status >= 500 };
+        }
+        if (lost && err instanceof AppRefusalError && err.status === 404)
+        {
+            throw new LostAnswerError();
+        }
+
+        return inPollTerms(err);
+    };
+}
+
+/** Wait before the next poll, or end here if that poll would start after the code ran out. */
+async function pollAgainAfter(waitMillis: number, link: RedeemedLink, signal: AbortSignal): Promise<void>
+{
+    if (Date.now() + waitMillis >= link.expiresAtMillis)
+    {
+        throw new Error(CODE_RAN_OUT);
+    }
+
+    await sleep(waitMillis, undefined, { signal });
 }
 
 /** What the page did, in the terminal's words. */
@@ -311,20 +419,70 @@ function inPollTerms(err: unknown): never
     throw new Error({
         DeviceLinkWrongMatchError: 'The number typed on the page was not this terminal\'s. Nothing was let in.',
         DeviceLinkDeniedError: 'Refused on the page. Nothing was let in.',
-        DeviceLinkExpiredError: 'The code ran out, or the page\'s session ended, before this terminal was let in.',
+        DeviceLinkExpiredError: CODE_RAN_OUT,
         SignInRefusedError: `The app refused this terminal's sign-in (${plain(String(err.details?.code ?? err.message))}).`,
     }[err.type ?? ''] ?? err.message);
 }
 
 /**
+ * After a lost answer the link was found spent: the page may have let this
+ * terminal in, and this run holds the key's private half. It signs the key out,
+ * best effort — a 401 is the app saying it never registered the key — and says
+ * what is known.
+ */
+function signOutAfterLostAnswer(
+    appUrl: string,
+    sign: () => AdminSession,
+    link: RedeemedLink,
+    signal: AbortSignal,
+): (err: unknown) => Promise<never>
+{
+    return async (err) =>
+    {
+        if (!(err instanceof LostAnswerError))
+        {
+            throw err;
+        }
+
+        const signedOut = await signOutIfLetIn(appUrl, {
+            ...sign(),
+            link: { signal, keyExpiresAtMillis: link.expiresAtMillis + link.keyLifetimeMillis },
+        });
+
+        throw new LostAnswerError(`${LOST_ANSWER} `
+            + `${signedOut ? 'If this terminal was let in, it has been signed out. ' : ''}Run the command again.`);
+    };
+}
+
+/** `logout` with a key that may never have been registered; `false` if it may still be. */
+async function signOutIfLetIn(appUrl: string, session: AdminSession): Promise<boolean>
+{
+    const refusal = await postJson(appUrl, '/_auth/logout', {}, session.authorization).then(() => null, (err: unknown) => err);
+
+    if (refusal === null || (refusal instanceof AppRefusalError && refusal.status === 401))
+    {
+        return true;
+    }
+
+    warnStillSignedIn(session, refusal);
+
+    return false;
+}
+
+/**
  * A failure before collection. Ctrl-C says what is true: the link is redeemed,
  * so the page still shows this terminal and can refuse it; the run never polls
- * again, so even a later confirm registers nothing.
+ * again, so even a later confirm registers nothing. After a lost answer and a
+ * spent link that is not known, and the key is signed out by the time this runs.
  */
 function leaveUncollected(interrupts: Interrupts): (err: unknown) => never
 {
     return (err) =>
     {
+        if (interrupts.signal.aborted && err instanceof LostAnswerError)
+        {
+            process.exit(130);
+        }
         if (interrupts.signal.aborted)
         {
             console.error(chalk.yellow('Stopped. Nothing was let in. The page still shows this terminal; press Refuse there.'));
@@ -341,7 +499,13 @@ function leaveUncollected(interrupts: Interrupts): (err: unknown) => never
  * terminal holds more than the page offered, and the key is signed out at once,
  * as a session whose expiry is not known.
  */
-async function refuseUnheldKey(appUrl: string, session: AdminSession, approved: any, link: RedeemedLink): Promise<void>
+async function refuseUnheldKey(
+    appUrl: string,
+    session: AdminSession,
+    approved: any,
+    link: RedeemedLink,
+    signal: AbortSignal,
+): Promise<void>
 {
     const held = approved.keyReach === NARROWED_REACH
         && Number.isInteger(approved.keyExpiresAtMillis)
@@ -353,6 +517,12 @@ async function refuseUnheldKey(appUrl: string, session: AdminSession, approved: 
     }
 
     await closeAdminSession(appUrl, session);
+
+    if (signal.aborted)
+    {
+        process.exit(130);
+    }
+
     abort(new Error('The app let this terminal in without holding its key to ops tokens and to the lifetime the page '
         + 'stated, so it was signed out at once and nothing was done with it.'));
 }

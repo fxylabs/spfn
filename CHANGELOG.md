@@ -66,12 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `--code <code>`) and prints the number to type there — and no password is asked. The CLI
   never holds a full key: it shows no number unless redeem echoes `reach: 'opsTokens'` and a
   lifetime within the page's maximum, and signs the key out at once (exit 1) unless the approved
-  poll carries `keyReach: 'opsTokens'` and an expiry within redeem's bound. The page is opened in
-  a browser only from a local terminal with a display, for https or loopback (`--no-browser`
-  turns it off). Every end has its line and exit 1; Ctrl-C exits 130, signing a collected key out
+  poll carries `keyReach: 'opsTokens'` and an expiry within redeem's bound. A poll that gets no
+  answer (a network error, a 429, a 5xx) is sent again after `Retry-After` or the interval, until
+  the code runs out; when one after a lost answer finds the code spent, the key the terminal holds
+  is signed out, best effort. The page is opened in a browser only from a local terminal with a
+  display, for https or loopback (`--no-browser` turns it off); a plain-http page on another host
+  is printed with a line saying why it is not opened. Every end has its line and exit 1; Ctrl-C exits 130, signing a collected key out
   first. Any other answer to the read keeps the password sign-in as it was, and `--code` is then
   refused unused. Server text in the CLI's failure line and its failed-sign-out warning is now
-  printed with control characters replaced, as the rest of `spfn ops` prints the app's text. Not
+  printed with control characters replaced — a non-JSON answer's status text included — as the rest of `spfn ops` prints the app's text. Not
   BREAKING: the app opts in by declaring the page; server support is detected by the read and the
   echoes, not by a version.
 
