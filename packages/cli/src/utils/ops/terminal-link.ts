@@ -26,8 +26,8 @@
  * it, a deploy resets it, the app sheds load. Each of those is asked again,
  * after the interval, until the code runs out. An answer lost that way may
  * have been the page's approval, which registers the key in its own
- * transaction, so a run that then finds the link spent, is stopped, or runs
- * out the code's expiry signs its key out.
+ * transaction, so a run that is then refused in any way but the page's own, is
+ * stopped, or runs out the code's expiry signs its key out.
  *
  * Never printed: the device code, the private key, the signed request token,
  * and the approved answer's email. The app's text reaches the terminal only
@@ -87,7 +87,11 @@ type PollTurn =
     | { answer: any }
     | { waitMillis: number; lost: boolean };
 
-/** A poll after a lost answer found the link spent: the lost answer may have let this terminal in. */
+/**
+ * After a lost answer, a poll was refused in a way that explains nothing about
+ * it, or the wait ended: the lost answer may have let this terminal in. Its
+ * message is first what the app answered, if anything, then what the run did.
+ */
 class LostAnswerError extends Error
 {}
 
@@ -384,9 +388,10 @@ function answered(link: RedeemedLink): (answer: any) => PollTurn
  * A poll that failed. A network error, a 429 and a 5xx are asked again, after
  * `Retry-After` where the answer carries one, else redeem's interval; a network
  * error and a 5xx may have lost the page's answer on its way, and a 429 leaves
- * an earlier loss as it stands. Anything else is what the page did — unless an
- * answer was lost before it and the link is now spent, which is what a lost
- * approval leaves behind.
+ * an earlier loss as it stands. A refusal the page names comes only from a link
+ * never consumed, so it is what the page did either way. Any other refusal is
+ * the app's answer, and after a lost answer it explains nothing about it — a
+ * spent link is what a lost approval leaves behind.
  */
 function setback(link: RedeemedLink, signal: AbortSignal, lost: boolean): (err: unknown) => PollTurn
 {
@@ -404,12 +409,15 @@ function setback(link: RedeemedLink, signal: AbortSignal, lost: boolean): (err: 
         {
             return { waitMillis: err.retryAfterMillis ?? link.intervalMillis, lost: lost || err.status >= 500 };
         }
-        if (lost && err instanceof AppRefusalError && err.status === 404)
+
+        const named = pageRefusal(err);
+
+        if (named !== undefined)
         {
-            throw new LostAnswerError();
+            throw new Error(named);
         }
 
-        return inPollTerms(err);
+        throw lost ? new LostAnswerError(err.message) : err;
     };
 }
 
@@ -433,27 +441,31 @@ async function pollAgainAfter(waitMillis: number, link: RedeemedLink, signal: Ab
     await sleep(waitMillis, undefined, { signal });
 }
 
-/** What the page did, in the terminal's words. */
-function inPollTerms(err: unknown): never
+/**
+ * What the page did, in the terminal's words: the refusals only a link that was
+ * never consumed is answered with. `undefined` for any other.
+ */
+function pageRefusal(err: AppAnswerError): string | undefined
 {
     if (!(err instanceof AppRefusalError))
     {
-        throw err;
+        return undefined;
     }
 
-    throw new Error({
+    return {
         DeviceLinkWrongMatchError: 'The number typed on the page was not this terminal\'s. Nothing was let in.',
         DeviceLinkDeniedError: 'Refused on the page. Nothing was let in.',
         DeviceLinkExpiredError: CODE_RAN_OUT,
         SignInRefusedError: `The app refused this terminal's sign-in (${plain(String(err.details?.code ?? err.message))}).`,
-    }[err.type ?? ''] ?? err.message);
+    }[err.type ?? ''];
 }
 
 /**
- * After a lost answer the link was found spent, or the wait ended: the page may
- * have let this terminal in, and this run holds the key's private half. It
- * signs the key out, best effort — a 401 is the app saying it never registered
- * the key — and says what is known.
+ * After a lost answer the app refused the poll in a way the page does not name,
+ * or the wait ended: the page may have let this terminal in, and this run holds
+ * the key's private half. It signs the key out, best effort — a 401 is the app
+ * saying it never registered the key — and says what the app answered and what
+ * is known.
  */
 function signOutAfterLostAnswer(
     appUrl: string,
@@ -474,7 +486,7 @@ function signOutAfterLostAnswer(
             link: { signal, keyExpiresAtMillis: link.expiresAtMillis + link.keyLifetimeMillis },
         });
 
-        throw new LostAnswerError(`${LOST_ANSWER} `
+        throw new LostAnswerError(`${err.message ? `${err.message}\n   ` : ''}${LOST_ANSWER} `
             + `${signedOut ? 'If this terminal was let in, it has been signed out. ' : ''}Run the command again.`);
     };
 }

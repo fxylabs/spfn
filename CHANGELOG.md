@@ -68,9 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lifetime within the page's maximum, and signs the key out at once (exit 1) unless the approved
   poll carries `keyReach: 'opsTokens'` and an expiry within redeem's bound. A poll that gets no
   answer (a network error, a 429, a 5xx) is sent again after `Retry-After` or the interval, until
-  the code runs out; when one after a lost answer finds the code spent, or the run is stopped or
-  the code runs out with nothing heard from the page since, the key the terminal holds is signed
-  out, best effort, and the run says it may have been let in. The page is opened in a browser only from a local terminal with a
+  the code runs out; when one after a lost answer is refused in any way but the page's own (the
+  code found spent, a proxy's page, a firewall's refusal), or the run is stopped or the code runs
+  out with nothing heard from the page since, the key the terminal holds is signed out, best
+  effort, and the run says what the app answered and that it may have been let in. The page is opened in a browser only from a local terminal with a
   display, for https or loopback (`--no-browser` turns it off); a plain-http page on another host
   is printed with a line saying why it is not opened. Every end has its line and exit 1; Ctrl-C exits 130, signing a collected key out
   first. Any other answer to the read keeps the password sign-in as it was, and `--code` is then

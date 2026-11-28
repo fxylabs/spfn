@@ -963,4 +963,76 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         ]);
         expect(printed()).toContain('Stopped. Nothing was let in. The page still shows this terminal; press Refuse there.');
     });
+    const NOT_JSON_404 = () => new Response('<html>default backend - 404</html>', { status: 404 });
+    const WAF_403 = () => json({ message: 'blocked' }, 403);
+    const LOST_ANSWER_LINE = 'The connection dropped while the page\'s answer was on its way. '
+        + 'If this terminal was let in, it has been signed out. Run the command again.';
+
+    it.each([
+        { answer: 'a proxy\'s non-JSON 404', respond: NOT_JSON_404, line: 'The app answered 404  with something that is not JSON.' },
+        { answer: 'a JSON 403 from a WAF', respond: WAF_403, line: 'blocked' },
+    ])('K23: a lost answer, then $answer, signs the key out and says both things, exit 1', async ({ respond, line }) =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () =>
+        {
+            if (pollTimes.length === 1)
+            {
+                throw new TypeError('fetch failed');
+            }
+
+            return respond();
+        };
+
+        await expect(issueOnFakeClock()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace.slice(-3)).toEqual(['POST /_auth/device/link/poll', 'POST /_auth/logout', 'exit']);
+        expect(printed()).toContain(line);
+        expect(printed()).toContain(LOST_ANSWER_LINE);
+    });
+
+    it.each([
+        { answer: 'a proxy\'s non-JSON 404', respond: NOT_JSON_404, line: 'The app answered 404  with something that is not JSON.' },
+        { answer: 'a JSON 403 from a WAF', respond: WAF_403, line: 'blocked' },
+    ])('K23: $answer on the first poll, with no answer lost before it, signs nothing out', async ({ respond, line }) =>
+    {
+        routes['POST /_auth/device/link/poll'] = respond;
+
+        await expect(issue()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace).toEqual([
+            'GET /_auth/device/link/terminal',
+            'POST /_auth/device/link/redeem',
+            'POST /_auth/device/link/poll',
+            'exit',
+        ]);
+        expect(printed()).toContain(line);
+        expect(printed()).not.toContain('The connection dropped');
+    });
+
+    it('K23: a lost answer, then a refusal the server names, signs nothing out — nothing was let in', async () =>
+    {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+        routes['POST /_auth/device/link/redeem'] = redeemed();
+        routes['POST /_auth/device/link/poll'] = () =>
+        {
+            if (pollTimes.length === 1)
+            {
+                throw new TypeError('fetch failed');
+            }
+
+            return refusal(403, 'DeviceLinkDeniedError');
+        };
+
+        await expect(issueOnFakeClock()).rejects.toThrow('process.exit');
+
+        expect(exitCode).toBe(1);
+        expect(trace.slice(-2)).toEqual(['POST /_auth/device/link/poll', 'exit']);
+        expect(trace).not.toContain('POST /_auth/logout');
+        expect(printed()).toContain('Refused on the page. Nothing was let in.');
+        expect(printed()).not.toContain('The connection dropped');
+    });
 });
