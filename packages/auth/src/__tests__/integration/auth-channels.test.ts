@@ -3,7 +3,8 @@
  *
  * One test per row C2–C12 of the #308 case table, and R1 for passkey sign-in
  * (#330), I1–I4, I6–I8, I11 and I12 for invitations and self-deletion (#381). C1 is every other suite staying green; C13 and the option's own
- * validation are in unit/auth-channels.test.ts.
+ * validation are in unit/auth-channels.test.ts. C2, C2b and C4 (#524) are the
+ * terminal link page's read; its boot rows are in unit/terminal-link-page.test.ts.
  *
  * Driven against the mounted auth router with `authenticate` as the
  * server-level middleware, the way a real server mounts it: a public route of
@@ -151,6 +152,7 @@ const DEVICE_LINK_ROUTES: GroupRoute[] = [
     { key: 'denyDeviceLink', path: '/_auth/device/link/deny', body: { linkId: UNKNOWN_LINK_ID }, signedIn: true },
     { key: 'cancelDeviceLink', path: '/_auth/device/link/cancel', body: { linkId: UNKNOWN_LINK_ID }, signedIn: true },
     { key: 'pollDeviceLink', path: '/_auth/device/link/poll', body: { deviceCode: 'unknown-device-code' }, signedIn: false },
+    { key: 'getDeviceLinkTerminal', path: '/_auth/device/link/terminal', body: {}, signedIn: false, method: 'GET' },
 ];
 
 /** The seven invitation routes; the ids name no invitation, so an open route could only answer its own refusal. */
@@ -399,9 +401,51 @@ describe.skipIf(!dbAvailable)('An app chooses which sign-in channels exist (#308
             const authorization = await signedInCaller();
             configureChannels({ deviceLink: false });
 
-            await expectAnonymousRefused(await post(route.path, route.body), route, 'deviceLink');
-            await expectChannelClosed(await post(route.path, route.body, authorization), 'deviceLink', `${route.key} signed in`);
+            await expectAnonymousRefused(await send(route), route, 'deviceLink');
+            await expectChannelClosed(await send(route, authorization), 'deviceLink', `${route.key} signed in`);
             expect(await getTestDb().select().from(deviceLinks)).toHaveLength(0);
+        });
+    });
+
+    describe('the terminal link page (#524)', () =>
+    {
+        const TERMINAL_PATH = '/_auth/device/link/terminal';
+
+        /** The read, its `Host` and `X-Forwarded-Host` naming a host the app is not served from. */
+        async function readTerminalPage(): Promise<unknown>
+        {
+            const response = await app.request(`http://attacker.example${TERMINAL_PATH}`, {
+                headers: { 'x-forwarded-for': nextIp(), Host: 'attacker.example', 'X-Forwarded-Host': 'attacker.example' },
+            });
+
+            expect(response.status, await response.clone().text()).toBe(200);
+
+            return response.json();
+        }
+
+        it('C2 (#524): the page URL is the configured app URL plus the path, whatever host the request names', async () =>
+        {
+            vi.stubEnv('SPFN_AUTH_TERMINAL_LINK_PATH', '/admin/terminal');
+            vi.stubEnv('SPFN_AUTH_MFA_STEP_UP_MINUTES', '5');
+
+            expect(await readTerminalPage()).toEqual({
+                offered: true,
+                pageUrl: `${APP_URL}/admin/terminal`,
+                reach: 'opsTokens',
+                maxKeyLifetimeMillis: 5 * 60_000,
+            });
+        });
+
+        it('C2b (#524): a full URL in the variable is reduced to its path on the app URL', async () =>
+        {
+            vi.stubEnv('SPFN_AUTH_TERMINAL_LINK_PATH', 'https://elsewhere.example/admin/terminal');
+
+            expect(await readTerminalPage()).toMatchObject({ offered: true, pageUrl: `${APP_URL}/admin/terminal` });
+        });
+
+        it('C4 (#524): with the variable unset the read answers offered: false and nothing else', async () =>
+        {
+            expect(await readTerminalPage()).toEqual({ offered: false });
         });
     });
 
