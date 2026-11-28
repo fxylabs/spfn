@@ -336,7 +336,7 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
     ])('K24: redeem with $answer shows no number, never polls, and says the answer is unusable', async ({ echo }) =>
     {
         routes['POST /_auth/device/link/redeem'] = () => json({
-            deviceCode: DEVICE_CODE, matchNumber: 73, expiresAtMillis: LINK_EXPIRES, intervalMillis: 5000,
+            deviceCode: DEVICE_CODE, matchNumber: 73, expiresAtMillis: LINK_EXPIRES,
             reach: 'opsTokens', keyLifetimeMillis: LIFETIME, ...echo,
         });
 
