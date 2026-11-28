@@ -6,7 +6,7 @@
  * The entries under the .packages() line below are not this app's. They belong
  * to the package routers it mounts, copied in as they were when this file was
  * generated:
- *   router.packages[0] — 109 routes under /_auth, /.well-known
+ *   router.packages[0] — 110 routes under /_auth, /.well-known
  *   router.packages[1] — no routes (publishes no route map)
  *
  * A package upgrade reaches them only through a regeneration: `spfn build`
@@ -55,6 +55,7 @@ export const routeMap: Record<string, RouteInfo> = {
     denyDeviceLink: { method: 'POST', path: '/_auth/device/link/deny' },
     cancelDeviceLink: { method: 'POST', path: '/_auth/device/link/cancel' },
     pollDeviceLink: { method: 'POST', path: '/_auth/device/link/poll' },
+    getDeviceLinkTerminal: { method: 'GET', path: '/_auth/device/link/terminal' },
     passkeyRegisterOptions: { method: 'POST', path: '/_auth/passkeys/register/options' },
     passkeyRegisterVerify: { method: 'POST', path: '/_auth/passkeys/register/verify' },
     passkeyLoginOptions: { method: 'POST', path: '/_auth/passkeys/login/options' },
