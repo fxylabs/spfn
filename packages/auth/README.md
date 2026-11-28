@@ -5351,9 +5351,12 @@ factor, which signs nobody in. Promoting another account (`PATCH /_auth/admin/us
 and admin invitations are not asked either: they give authority to **another** account, not a
 credential of this one. Binding protects this account's sessions, not what an admin session may
 administer while it lives. An admin with binding on issues ops tokens from a browser that holds
-the passkey. The `spfn` CLI cannot: with a second factor its password sign-in stops at the 202
-before any issuance, and a terminal let in through the app's terminal page holds no passkey, so
-its issuance is refused 403 `PASSKEY_PROOF_REQUIRED` (`list` and `revoke` work from it).
+the passkey. The `spfn` CLI cannot. Binding needs a passkey, not a second factor: a bound account
+with no second factor still signs in with the password, and its issuance is refused 403
+`PASSKEY_PROOF_REQUIRED`; an account enrolled in a second factor stops at the password sign-in's
+202 first, before any issuance. A terminal let in through the app's terminal page holds no passkey
+either, so its issuance is refused 403 `PASSKEY_PROOF_REQUIRED` too (`list` and `revoke` work
+from it).
 
 **The renewal page.** Once the key has run out, the backend refuses with `KeyExpiredError`, and
 for a key renewal still admits — bound, not revoked, inside its grace — the refusal says so
