@@ -4,6 +4,8 @@ import { authApi } from '@spfn/auth';
 import { InvalidCredentialsError } from '@spfn/auth/errors';
 import { useState } from 'react';
 
+import { asSubmit, leaveFor, usePress } from '@/lib/use-press';
+
 type LoginResult = Awaited<ReturnType<typeof authApi.login.call>>;
 
 /**
@@ -13,38 +15,37 @@ type LoginResult = Awaited<ReturnType<typeof authApi.login.call>>;
  * (`@spfn/auth/nextjs/api`) generates a signing key pair and saves the encrypted
  * session cookie on success — the form itself never touches keys or cookies.
  * A full navigation (not router.push) follows so Server Components re-read the
- * fresh session.
+ * fresh session. The sign-in is a press: a second submit while it is under way, or
+ * while the next page loads, would register a second key and, for an enrolled
+ * account, open a second challenge.
  */
 export function LoginForm({ returnPath }: { returnPath: string })
 {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
-    const [pending, setPending] = useState(false);
+    const [pending, press] = usePress();
     const [error, setError] = useState<string | null>(null);
 
-    async function submit(event: React.FormEvent)
+    async function signIn()
     {
-        event.preventDefault();
-        setPending(true);
         setError(null);
-
-        try
-        {
-            const result = await authApi.login.call({ body: { email, password } });
-
-            window.location.assign(nextPathOf(result, returnPath));
-        }
-        catch (error)
+        const result = await authApi.login.call({ body: { email, password } }).catch((error: unknown) =>
         {
             setError(error instanceof InvalidCredentialsError
                 ? 'Wrong email or password (seeded admin: see .env.server).'
                 : 'Something went wrong. Try again.');
-            setPending(false);
+
+            return null;
+        });
+
+        if (result)
+        {
+            await leaveFor(nextPathOf(result, returnPath));
         }
     }
 
     return (
-        <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <form onSubmit={asSubmit(() => press(signIn))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.875rem' }}>
                 Email
                 <input

@@ -4,16 +4,21 @@ import { useState } from 'react';
 import { authApi } from '@spfn/auth';
 import { InvalidCredentialsError, StepUpRequiredError } from '@spfn/auth/errors';
 
+import { asSubmit, leaveFor, usePress } from '@/lib/use-press';
+
 /**
  * The password change. On 204 the same session is admitted everywhere, so the form
- * navigates on to `returnPath` with a full page load.
+ * navigates on to `returnPath` with a full page load, still inside the press: a
+ * second submit sends no second change, before the answer or after it.
  */
 export function PasswordForm({ returnPath }: { returnPath: string })
 {
     const [problem, setProblem] = useState<string | null>(null);
+    const [pressed, press] = usePress();
 
     async function change(form: FormData)
     {
+        setProblem(null);
         const changed = await authApi.changePassword.call({ body: {
             currentPassword: String(form.get('currentPassword')),
             newPassword: String(form.get('newPassword')),
@@ -29,12 +34,12 @@ export function PasswordForm({ returnPath }: { returnPath: string })
 
         if (changed)
         {
-            window.location.assign(returnPath);
+            await leaveFor(returnPath);
         }
     }
 
     return (
-        <form action={change} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <form onSubmit={asSubmit(form => press(() => change(form)))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.875rem' }}>
                 Current password
                 <input name="currentPassword" type="password" autoComplete="current-password" required style={{ padding: '0.5rem 0.75rem' }} />
@@ -44,7 +49,7 @@ export function PasswordForm({ returnPath }: { returnPath: string })
                 <input name="newPassword" type="password" autoComplete="new-password" required style={{ padding: '0.5rem 0.75rem' }} />
             </label>
             {problem && <p style={{ margin: 0, color: '#dc2626' }}>{problem}</p>}
-            <button style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Change password</button>
+            <button disabled={pressed} style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Change password</button>
         </form>
     );
 }

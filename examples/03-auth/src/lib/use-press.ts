@@ -49,3 +49,14 @@ export function asSubmit(call: (form: FormData) => Promise<void>): (event: FormE
         void call(new FormData(event.currentTarget));
     };
 }
+
+/**
+ * A full navigation that ends a press without answering it: the page is leaving, so
+ * the press stays taken and the form takes no second submit while the next page loads.
+ */
+export function leaveFor(path: string): Promise<never>
+{
+    window.location.assign(path);
+
+    return new Promise(() => undefined);
+}
