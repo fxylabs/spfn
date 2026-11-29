@@ -1394,10 +1394,13 @@ page before declaring it: the CLI prints whatever URL the app names. The CLI ope
 browser only from a terminal on this machine — not over SSH, not on Linux without a display —
 and only for https or a loopback address — a page on plain http to another host is printed with
 a line saying it is not opened, since the CLI refuses such an address for `--app`, and the run
-goes on; `--no-browser` turns that off. Where stdin is not a
+goes on; `--no-browser` turns that off, and so does `--code`, since the code came from that page
+already open. Where stdin is not a
 terminal but the output is watched (`kubectl exec` without `-t`, a runner), pass the code as
 `--code <code>`: it shows in `ps` and in shell history, but the CLI redeems it first and a
-redeemed code answers 404 to everyone else, so what leaks is a spent code. With neither, the
+redeemed code answers 404 to everyone else, so what leaks is a spent code. With `--code` the CLI
+does not ask for the code: in place of the three lines above it prints `Using the code from
+--code. The number this terminal shows next is typed on the app's page:` and the page's URL. With neither, the
 command stops before using any code, exit 1.
 
 The key the page lets in is held to ops tokens, for at most the account's step-up window, and the
@@ -1420,7 +1423,9 @@ answer settles a lost one: the code is not yet spent, so nothing was registered.
 names no usable page, reach and key lifetime stops the command, exit 1, before any password is
 asked: whoever runs the app checks `SPFN_AUTH_TERMINAL_LINK_PATH` and what sits in front of the
 app. Every other end
-has its line and exit 1: a wrong number typed on the page, a refusal, the code running out, a
+has its line and exit 1: a wrong number typed on the page, a refusal, the code running out or
+cancelled on the page (`The code ran out, was cancelled on the page, or the page's session ended,
+before this terminal was let in.`), a
 code the app did not accept, a sign-in the app refuses, a step-up that ran out before issuance,
 and an account with session binding on — an ops token is then issued only from a browser holding
 the passkey; `list` and `revoke` work from the terminal. A sign-out that fails is reported with
