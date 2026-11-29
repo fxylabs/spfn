@@ -3133,6 +3133,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **@spfn/auth: the terminal link page as states and controls, and a page that protects itself
+  (#551).** Someone writing an app's pages from the auth README had to open the source for the
+  terminal link page's controls and the moment it issues, for TOTP enrolment and step-up from a
+  page, and for which `@spfn/auth/errors` class each call throws. The terminal link page is now a
+  table of states and the controls in each: **Let a terminal in** issues on a press, never on
+  load; Cancel works on `issued` and `approved`; `consumed` names the call that signs the
+  terminal's key out; and a table maps each refusal to the call that throws it. A new section,
+  "How do I protect a page, and come back to it after sign-in?", walks through every answer of
+  `getAuthSessionData()` and carries the return path through sign-in, the second step and a
+  required password change, without the guard components. "Enrolling and stepping up, from a
+  Next.js page" gives the TOTP calls as the typed client takes them. `SPFN_AUTH_TERMINAL_LINK_PATH`
+  joins the environment table and `getDeviceLinkTerminal` the Routes table. No package behaviour
+  changes.
 - **@spfn/auth: what a sign-in's account lock costs, and a worked guard that answers an unknown
   identifier as it answers an account (#486).** The #478 entries above, the README and the doc
   comment of `usersRepository.lockAccountByEmailOrPhone` said that an account and an unknown
