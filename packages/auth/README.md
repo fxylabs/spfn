@@ -7785,7 +7785,8 @@ one.
 
 **A terminal comes in through the app's page.** A password sign-in cannot take a second step:
 an account with a second factor, signing in on the CLI's key — new on every run — is answered
-202, and the CLI stops. An app that declares a terminal page (`SPFN_AUTH_TERMINAL_LINK_PATH`)
+202, and the CLI stops, saying that whoever runs the app can let a terminal in through its own
+page by setting `SPFN_AUTH_TERMINAL_LINK_PATH` and deploying the page. An app that declares a terminal page (`SPFN_AUTH_TERMINAL_LINK_PATH`)
 lets the terminal in by [device link](#device-link) instead, and the CLI asks for no password:
 it reads `GET /_auth/device/link/terminal`, prints the page's URL, reads the code the page shows
 (`Code from the page:`, or `--code <code>` where stdin is not a terminal), redeems it with a fresh

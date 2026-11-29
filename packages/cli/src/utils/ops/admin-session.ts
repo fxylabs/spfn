@@ -226,10 +226,17 @@ export async function openAdminSession(appUrl: string): Promise<AdminSession>
 
     // The key is registered inactive and holds only a challenge. Nothing can
     // sign with it, and no call of the CLI's can remove it — the server
-    // discards it with the challenge.
+    // discards it with the challenge. The way forward is named without saying
+    // why the password was used: a server without the terminal read, the
+    // channel off and `offered: false` all end here, and the sentence holds
+    // for each of them.
     if (login.mfaRequired)
     {
-        throw new Error('This account signs in with a second step on a new device, and this command cannot complete it.');
+        throw new Error(
+            'This account signs in with a second step on a new device, and this command cannot complete it.\n'
+            + '   Whoever runs the app can let a terminal in through its own page: on an @spfn/auth that reads '
+            + 'SPFN_AUTH_TERMINAL_LINK_PATH, they set it and deploy the page.',
+        );
     }
 
     const token = generateClientToken({ keyId: keyPair.keyId }, keyPair.privateKey, 'ES256', {

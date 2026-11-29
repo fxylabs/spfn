@@ -1431,8 +1431,9 @@ password. `--code` is then refused, unused: cancel that code on the page.
 A sign-in that does not yield a session the ops-token routes admit stops the command, exit 1. An
 account with a second factor, signing in from the CLI's key — new on every run — is answered
 202: the key stays inactive behind a second step a terminal cannot take, so the CLI signs nothing
-with it and has nothing to sign out; to let such an account in from a terminal, the app offers a
-terminal page (above). An account that must change its password, or enrol a second
+with it and has nothing to sign out. It stops naming the way in: whoever runs the app can let a
+terminal in through its own page, on an `@spfn/auth` that reads `SPFN_AUTH_TERMINAL_LINK_PATH`, by
+setting it and deploying the page (above). An account that must change its password, or enrol a second
 factor the app requires, is signed out at once, and the message names what to do in the app first.
 
 These three commands need `@spfn/auth` **0.3.0-beta.2 or later** installed in the app: the
