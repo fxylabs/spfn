@@ -9,6 +9,7 @@ import { env as authEnv } from '@spfn/auth/config';
 import { SessionRenewalRequiredError } from '@spfn/auth/errors';
 import { authLogger } from '../../server/logger';
 import { isSessionEndingCode } from '../../server/lib/admission-refusal';
+import { getSession } from '../session-helpers';
 
 /**
  * A bound session whose key has run out, seen from a server component.
@@ -31,15 +32,28 @@ export type AuthSessionState = AuthSessionData | typeof RENEWAL_REQUIRED | null;
 /**
  * Get current auth session with roles and permissions via API
  *
- * The session, the renewal sentinel, or `null` — and `null` only when the
- * backend refused the session's key or account (the key-refused family, the
- * same codes on which the proxy clears the cookies). A backend that answered
- * 5xx, could not be reached, or did not answer within `SPFN_AUTH_GUARD_TIMEOUT`
- * says nothing about the session: the error is thrown, so the app's error
- * boundary renders, the cookies stay, and nobody is sent to sign in by an outage.
+ * The session, the renewal sentinel, or `null`. `null` in two cases only:
+ *
+ * - The visitor has no readable session cookie — none at all, or one that does
+ *   not unseal (`getSession()`, the read every guard begins with). There is no
+ *   session to ask about, so no request is made.
+ * - The backend refused the session's key or account (the key-refused family,
+ *   the same codes on which the proxy clears the cookies).
+ *
+ * With a readable cookie, a backend that answered 5xx, could not be reached, or
+ * did not answer within `SPFN_AUTH_GUARD_TIMEOUT` says nothing about the
+ * session: the error is thrown, so the app's error boundary renders, the
+ * cookies stay, and nobody is sent to sign in by an outage.
  */
 export async function getAuthSessionData(): Promise<AuthSessionState>
 {
+    if (!await getSession())
+    {
+        authLogger.middleware.debug('No readable session cookie — signed out, no lookup made');
+
+        return null;
+    }
+
     const lookup = await sessionLookup().call().then(
         session => ({ session }),
         (error: unknown) => ({ error }),

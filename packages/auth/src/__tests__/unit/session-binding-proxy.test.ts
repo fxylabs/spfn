@@ -433,6 +433,7 @@ describe('a server component rendering a bound session that needs renewing (case
 
     it('getAuthSessionData answers renewal-required rather than null, so the guard does not read it as signed out', async () =>
     {
+        vi.doMock('../../nextjs/session-helpers', () => ({ getSession: async () => ({ userId: '7' }) }));
         vi.doMock('@spfn/auth', () => ({
             authApi: {
                 getAuthSession: { call: async () => Promise.reject(new SessionRenewalRequiredError()) },
@@ -446,6 +447,7 @@ describe('a server component rendering a bound session that needs renewing (case
 
     it('getAuthSessionData still answers null for a refused key', async () =>
     {
+        vi.doMock('../../nextjs/session-helpers', () => ({ getSession: async () => ({ userId: '7' }) }));
         vi.doMock('@spfn/auth', () => ({
             authApi: {
                 getAuthSession: { call: async () => Promise.reject(new KeyRevokedError()) },

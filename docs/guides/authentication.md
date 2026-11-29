@@ -1436,7 +1436,8 @@ SPFN_AUTH_GUARD_TIMEOUT=3000   # a few seconds; > 0 and <= 2147483647
 **A lookup that times out is an error, not a sign-out**: the guard throws it, so your error
 boundary renders, the cookies stay and nobody is redirected to sign in — the same as a backend
 that answers 5xx or cannot be reached. Only a refusal of the key or the account (the codes on
-which the proxy clears the cookies) reads as signed out. A malformed value is refused by env
+which the proxy clears the cookies) reads as signed out — and a visitor with no readable session
+cookie, for whom no lookup is made. A malformed value is refused by env
 validation; at runtime it throws an error naming the variable.
 
 The variable bounds only this lookup. The passkey and MFA client helpers (`enrollPasskey`,

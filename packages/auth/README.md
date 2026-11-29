@@ -6491,7 +6491,7 @@ test: { server: { deps: { inline: [/\/@spfn\/auth\/dist\/nextjs\//] } } },
 #### The guards' timeout
 
 Every guard and helper above asks the backend for the session through one call,
-`getAuthSessionData()`. Unset, that call waits as long as the API client does —
+`getAuthSessionData()`, made only when the session cookie unseals. Unset, that call waits as long as the API client does —
 `SERVER_TIMEOUT`, 120 s by default, the same variable the backend uses for its own requests —
 so a slow backend holds every protected render for up to two minutes. Bound it for the guards
 alone:
@@ -6505,7 +6505,8 @@ Milliseconds, greater than 0 and at most 2147483647; a few seconds (`3000`–`10
 apps. **A lookup that times out is an error, not a sign-out** (BREAKING — it used to read as no
 session): the guard throws it, so the app's error boundary renders, the cookies stay and nobody
 is redirected to sign in. So does a backend that answers 5xx or cannot be reached. Only a refusal
-of the key-refused family — the codes on which the proxy clears the cookies — reads as signed out.
+of the key-refused family — the codes on which the proxy clears the cookies — reads as signed out,
+and a visitor with no readable session cookie, who is signed out before any lookup is made.
 It is logged at error level as `Auth session lookup failed — not a sign-out`. A malformed value is
 refused by the env validation, and at runtime throws the env registry's error naming
 `SPFN_AUTH_GUARD_TIMEOUT`.
@@ -6514,11 +6515,14 @@ refused by the env validation, and at runtime throws the env registry's error na
 
 `getAuthSessionData`, `getUserRole`, `getUserPermissions`, `hasAnyRole`, `hasAnyPermission` and
 `RequireAuth` / `RequireRole` / `RequirePermission` answer "signed out" (`null`, `false`, `[]`, a
-redirect) only for the key-refused family. Everything else is thrown, as the error the API client
+redirect) in two cases only: the visitor has no readable session cookie — none, or one that does
+not unseal — and no request is made; or the backend refused the session with the key-refused
+family. With a readable cookie, everything else is thrown, as the error the API client
 restores — match on `name` (and `status` / `errorType` for `ApiError`):
 
 | failure | thrown | how to tell |
 |---------|--------|-------------|
+| a visitor with no session cookie, or one that does not unseal | — not thrown: `null` / `false` / `[]` (a guard redirects, or renders its `fallback`); no request is made | |
 | the backend answered 5xx | its registered class — `InternalServerError` (500), `ServiceUnavailableError` (503), `AccountBusyError` (503), `DatabaseError`, … | `error.name`, `error.statusCode` |
 | the backend cannot be reached (the proxy answers 502) or the proxy's own timeout ran out (504) | `ApiError` | `error.name === 'ApiError'`, `error.status` 502 / 504, `error.errorType === 'http'` |
 | the Next.js server cannot reach its own proxy | `ApiError` | `error.errorType === 'network'`, `error.status === 0` |

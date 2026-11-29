@@ -1,27 +1,57 @@
 /**
- * SPFN_AUTH_GUARD_TIMEOUT — the session lookup behind the guards (case table G1–G8)
+ * SPFN_AUTH_GUARD_TIMEOUT — the session lookup behind the guards (case table G1–G8, N1–N4)
  *
  * Every guard reaches the backend through `getAuthSessionData()`. Unset, the
  * variable leaves that call exactly as it was; set, the call carries
  * `.timeout(ms)`, and a lookup that outlives it is an error the guard throws —
- * an outage is not a sign-out. G3 and G4 run the real client from `@spfn/core/nextjs`
- * against a fake `fetch`; the rest stub `authApi` to see which call was made.
+ * an outage is not a sign-out. G3, G4 and N1 run the real client from
+ * `@spfn/core/nextjs` against a fake `fetch`; the rest stub `authApi` to see
+ * which call was made.
+ *
+ * The lookup is made only for a visitor whose session cookie unseals, so every
+ * G row sends one, sealed for real; the N rows (#548) are the visitor without.
  */
 
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createApi } from '@spfn/core/nextjs';
 
 import { SessionRenewalRequiredError } from '../../errors';
 import { authEnvSchema } from '../../config/schema';
+import { sealSession, type SessionData } from '../../server/lib/session';
+import { generateKeyPair } from '../../server/lib/crypto';
+import { COOKIE_NAMES } from '../../server/lib/config';
 
 const SESSION = { role: { name: 'admin' }, permissions: [{ name: 'user:read' }] };
+const SECRET = 'test-secret-with-at-least-32-characters-for-security-testing';
+
+const seams = vi.hoisted(() => ({
+    /** The jar `next/headers` answers with, for `getSession()` and the client's forwarded cookies. */
+    jar: new Map<string, string>(),
+}));
+
+vi.mock('next/headers.js', () => ({
+    cookies: async () => ({
+        get: (name: string) => (seams.jar.has(name) ? { name, value: seams.jar.get(name)! } : undefined),
+        getAll: () => [...seams.jar].map(([name, value]) => ({ name, value })),
+    }),
+    headers: async () => new Headers(),
+}));
+
+beforeEach(async () =>
+{
+    vi.stubEnv('SPFN_AUTH_SESSION_SECRET', SECRET);
+    seams.jar = await signedInJar();
+});
 
 afterEach(() =>
 {
     vi.useRealTimers();
     vi.unstubAllEnvs();
+    // resetModules keeps `doMock` registrations: a guard row's stubbed
+    // getSession would otherwise answer for the cookie jar in every later row.
+    vi.doUnmock('../../nextjs/session-helpers');
     vi.resetModules();
     vi.restoreAllMocks();
 });
@@ -168,6 +198,59 @@ describe('every guard reaches the backend through getAuthSessionData', () =>
     });
 });
 
+describe('a visitor with no readable session cookie (#548)', () =>
+{
+    it('N1 no session cookie: null, and the session route is not called', async () =>
+    {
+        seams.jar = new Map();
+        const backend = vi.fn(async () => unauthorizedAnswer());
+        const { getAuthSessionData } = await loadAuthUtilsOver(backend);
+
+        expect(await getAuthSessionData()).toBeNull();
+        expect(backend).not.toHaveBeenCalled();
+    });
+
+    it('N2 a session cookie sealed under another secret: null, and the session route is not called', async () =>
+    {
+        vi.stubEnv('SPFN_AUTH_SESSION_SECRET', 'another-secret-with-at-least-32-characters-for-testing');
+        const route = stubRoute(async () => SESSION);
+        const { getAuthSessionData } = await loadAuthUtils(route);
+
+        expect(await getAuthSessionData()).toBeNull();
+        expect(route.call).not.toHaveBeenCalled();
+    });
+
+    it('N3 hasAnyRole with no session cookie: false, and the session route is not called', async () =>
+    {
+        seams.jar = new Map();
+        const route = stubRoute(async () => Promise.reject(Object.assign(new Error('missing'), { name: 'UnauthorizedError' })));
+        const { hasAnyRole } = await loadAuthUtils(route);
+
+        expect(await hasAnyRole(['admin'])).toBe(false);
+        expect(route.call).not.toHaveBeenCalled();
+    });
+
+    it('N4 the README layout — getAuthSessionData, then <RequireAuth redirectTo="/login"> — with no cookie: redirected to /login', async () =>
+    {
+        seams.jar = new Map();
+        const route = stubRoute(async () => Promise.reject(Object.assign(new Error('missing'), { name: 'UnauthorizedError' })));
+        stubGuardRuntime(route);
+        vi.doUnmock('../../nextjs/session-helpers');
+        const { getAuthSessionData } = await import('../../nextjs/guards/auth-utils');
+        const { RequireAuth } = await import('../../nextjs/guards/require-auth');
+
+        const layout = async () =>
+        {
+            await getAuthSessionData();
+
+            return RequireAuth({ children: null, redirectTo: '/login' });
+        };
+
+        await expect(layout()).rejects.toThrow('redirected to /login');
+        expect(route.call).not.toHaveBeenCalled();
+    });
+});
+
 interface StubRoute
 {
     call: ReturnType<typeof vi.fn>;
@@ -232,6 +315,30 @@ async function spyMiddlewareLog()
         warn: vi.spyOn(authLogger.middleware, 'warn').mockImplementation(() => undefined),
         error: vi.spyOn(authLogger.middleware, 'error').mockImplementation(() => undefined),
     };
+}
+
+/** A browser that signed in: a session cookie sealed under the current secret. */
+async function signedInJar(): Promise<Map<string, string>>
+{
+    const keyPair = generateKeyPair('ES256');
+    const sealed = await sealSession({
+        userId: '7',
+        privateKey: keyPair.privateKey,
+        keyId: keyPair.keyId,
+        algorithm: keyPair.algorithm,
+    } as SessionData, 3600);
+
+    return new Map([[COOKIE_NAMES.SESSION, sealed]]);
+}
+
+/** What the backend answers a request that carries no credential. */
+function unauthorizedAnswer(): Response
+{
+    return new Response(JSON.stringify({
+        __type: 'UnauthorizedError',
+        message: 'Authentication header missing or invalid: Bearer {token}',
+        error: { code: 'UnauthorizedError' },
+    }), { status: 401, headers: { 'content-type': 'application/json' } });
 }
 
 /** What a guard needs besides the lookup: a signed-in cookie, a JSX runtime, `redirect`. */
