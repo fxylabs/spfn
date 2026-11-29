@@ -261,4 +261,3 @@ describe('resolveToken', () =>
         expect(disagreements).toEqual([]);
     });
 });
-
