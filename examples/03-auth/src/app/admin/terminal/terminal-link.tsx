@@ -19,6 +19,14 @@ import { isSessionRefusal, type LinkView, type View, TerminalLinkView } from './
 /** How long one status read may wait on the server for the link to move. */
 const LONG_POLL_MILLIS = 20_000;
 
+/**
+ * The least time from one long poll to the next. A held poll has already waited it; one
+ * the server answered at once — three waiters already on the link, or a wait configured
+ * to zero — waits out the rest before asking again, so the page does not run into the
+ * rate limiter. The server's own poll interval (`deviceAuth.intervalMs`) by default.
+ */
+const POLL_GAP_MILLIS = 5_000;
+
 const SAID = {
     cancelled: 'Cancelled. Nothing was let in.',
     cancelledApproved: 'Cancelled before the terminal took its key. Nothing was let in.',
@@ -64,14 +72,21 @@ export function TerminalLink({ maxKeyLifetimeMillis, bound: boundAtLoad }: Termi
     async function follow(linkId: string, wait: boolean)
     {
         const mine = ++poll.current;
+        const askedAt = Date.now();
+        // A poll that asked to wait is followed by the next one no sooner than the gap; a plain read at once
+        const again = () => setTimeout(
+            () => poll.current === mine && void follow(linkId, true),
+            wait ? POLL_GAP_MILLIS - (Date.now() - askedAt) : 0,
+        );
 
         await authApi.getDeviceLinkStatus.call({ body: wait ? { linkId, waitMillis: LONG_POLL_MILLIS } : { linkId } }).then(
-            link => poll.current === mine && followed(linkId, link),
+            link => poll.current === mine && followed(linkId, link, again),
             (error: unknown) => poll.current === mine && !refusedOn(linkId, error) && failed(() => follow(linkId, false)),
         );
     }
 
-    function followed(linkId: string, link: LinkView)
+    /** `again`: the next long poll, once the link is seen still waiting on the terminal. */
+    function followed(linkId: string, link: LinkView, again: () => void)
     {
         if (link.status === 'redeemed')
         {
@@ -89,7 +104,7 @@ export function TerminalLink({ maxKeyLifetimeMillis, bound: boundAtLoad }: Termi
         {
             // issued or approved: the link waits on the terminal
             setView(current => link.status === 'approved' ? { state: 'approved', linkId, link } : current);
-            void follow(linkId, true);
+            again();
         }
     }
 
