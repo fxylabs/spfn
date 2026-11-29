@@ -1,21 +1,51 @@
 'use client';
 
-import { useState } from 'react';
+import { type FormEvent, useRef, useState } from 'react';
 
 /**
- * One press at a time. `press(call)` marks the control pressed until `call` has
- * answered; the control renders disabled meanwhile, so it takes no second press —
- * a second issue, say, would replace the first link and could leave a dead code shown.
+ * One press at a time. `press(call)` refuses a press while an earlier one's `call`
+ * has not answered — a second issue, say, would replace the first link and could
+ * leave a dead code shown; a second confirm would spend a second proof.
+ *
+ * The refusal reads a ref, set in the same event as the press that took it, so it
+ * holds before anything is drawn: the next click or submit is a later event and
+ * finds it set. `pressed` is the visible half, for rendering the control disabled.
  */
 export function usePress(): [pressed: boolean, press: (call: () => Promise<void>) => Promise<void>]
 {
     const [pressed, setPressed] = useState(false);
+    const pressing = useRef(false);
 
     async function press(call: () => Promise<void>)
     {
+        if (pressing.current)
+        {
+            return;
+        }
+
+        pressing.current = true;
         setPressed(true);
-        await call().finally(() => setPressed(false));
+        await call().finally(() =>
+        {
+            pressing.current = false;
+            setPressed(false);
+        });
     }
 
     return [pressed, press];
+}
+
+/**
+ * A form's submit as a press: `call` is handed the form's fields in the submit event
+ * itself. Not a form `action`, which React runs inside a transition — a `pressed`
+ * set there is not drawn until the action has answered, so the control never looks
+ * disabled while it waits.
+ */
+export function asSubmit(call: (form: FormData) => Promise<void>): (event: FormEvent<HTMLFormElement>) => void
+{
+    return (event) =>
+    {
+        event.preventDefault();
+        void call(new FormData(event.currentTarget));
+    };
 }

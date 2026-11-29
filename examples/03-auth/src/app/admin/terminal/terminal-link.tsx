@@ -266,11 +266,11 @@ export function TerminalLink({ maxKeyLifetimeMillis, bound: boundAtLoad }: Termi
     {
         return (
             <StepUpPrompt
-                onProved={async () =>
+                onProved={() => press(async () =>
                 {
                     setStepUpFor(null);
-                    await stepUpFor();
-                }}
+                    await stepUpFor();   // the call sent again is one press, as the first was
+                })}
                 onCancel={() => setStepUpFor(null)}
             />
         );

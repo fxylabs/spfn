@@ -10,7 +10,7 @@ import {
     SecondFactorLockedError,
     StepUpRequiredError,
 } from '@spfn/auth/errors';
-import { usePress } from '@/lib/use-press';
+import { asSubmit, usePress } from '@/lib/use-press';
 
 type Retry = () => Promise<void>;
 
@@ -104,7 +104,7 @@ export function TotpEnrolment({ returnPath, notNowPath }: TotpEnrolmentProps)
             <>
                 <p>Confirm it is you with your passkey first.</p>
                 {problem && <p style={{ color: '#dc2626' }}>{problem}</p>}
-                <button onClick={() => stepUp(stepUpFor)}>Confirm with your passkey</button>
+                <button disabled={pressed} onClick={() => press(() => stepUp(stepUpFor))}>Confirm with your passkey</button>
             </>
         );
     }
@@ -121,7 +121,7 @@ export function TotpEnrolment({ returnPath, notNowPath }: TotpEnrolmentProps)
     }
 
     return (
-        <form action={(form) => press(() => confirm(String(form.get('code'))))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <form onSubmit={asSubmit(form => press(() => confirm(String(form.get('code')))))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             {/* No QR code library: the otpauth: link opens an authenticator app on this device, and the key is typed elsewhere */}
             <p style={{ margin: 0 }}><a href={pending.otpauthUri}>Open in an authenticator app</a></p>
             <p style={{ margin: 0 }}>Or type this key: <code style={{ wordBreak: 'break-all' }}>{pending.secret}</code></p>

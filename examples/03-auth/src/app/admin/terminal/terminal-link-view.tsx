@@ -11,6 +11,7 @@ import {
     SessionContextChangedError,
     SessionRenewalRequiredError,
 } from '@spfn/auth/errors';
+import { asSubmit } from '@/lib/use-press';
 
 export type LinkView = Awaited<ReturnType<typeof authApi.getDeviceLinkStatus.call>>;
 
@@ -38,7 +39,7 @@ interface TerminalLinkViewProps
     maxKeyLifetimeMillis: number;
     problem: { text: string; retry?: () => Promise<void> } | null;
     proofAsked: boolean;
-    /** A press of Let a terminal in, Let it in or Confirm with your passkey is waiting on its answer. */
+    /** A press of Let a terminal in, Let it in or Confirm with your passkey is waiting on its answer: drawn disabled. */
     pressed: boolean;
     controls: Controls;
 }
@@ -135,7 +136,7 @@ function StateView({ view, bound, maxKeyLifetimeMillis, pressed, controls }: Omi
 function RedeemedView({ linkId, link, pressed, controls }: { linkId: string; link: LinkView; pressed: boolean; controls: Controls })
 {
     return (
-        <form action={(form) => controls.confirm(linkId, Number(form.get('choice')))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <form onSubmit={asSubmit(form => controls.confirm(linkId, Number(form.get('choice'))))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <p style={{ margin: 0 }}>A terminal used the code:</p>
             <ul style={{ margin: 0 }}>
                 <li>{link.deviceName ?? 'unnamed device'}{link.platform && ` (${link.platform})`}</li>

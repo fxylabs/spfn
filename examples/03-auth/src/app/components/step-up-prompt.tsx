@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { authApi } from '@spfn/auth';
 import { stepUpWithPasskey } from '@spfn/auth/client';
 import { MfaVerificationFailedError, SecondFactorLockedError } from '@spfn/auth/errors';
+import { asSubmit, usePress } from '@/lib/use-press';
 
 interface StepUpPromptProps
 {
@@ -22,14 +23,14 @@ interface StepUpPromptProps
 export function StepUpPrompt({ onProved, onCancel }: StepUpPromptProps)
 {
     const [useRecoveryCode, setUseRecoveryCode] = useState(false);
-    const [pending, setPending] = useState(false);
+    const [pending, press] = usePress();
     const [problem, setProblem] = useState<string | null>(null);
 
     async function prove(form: FormData)
     {
         const value = String(form.get('code'));
 
-        begin();
+        setProblem(null);
         const proved = await authApi.mfaStepUp.call({ body: useRecoveryCode ? { recoveryCode: value } : { code: value } })
             .then(() => true, (error: unknown) => said(problemOf(error)));
         await settle(proved);
@@ -37,7 +38,7 @@ export function StepUpPrompt({ onProved, onCancel }: StepUpPromptProps)
 
     async function proveWithPasskey()
     {
-        begin();
+        setProblem(null);
         const proved = await stepUpWithPasskey(authApi).then(
             result => result.ok || said(result.reason === 'busy'
                 ? 'Your account was busy with another change. Try again.'
@@ -47,12 +48,6 @@ export function StepUpPrompt({ onProved, onCancel }: StepUpPromptProps)
         await settle(proved);
     }
 
-    function begin()
-    {
-        setPending(true);
-        setProblem(null);
-    }
-
     function said(text: string): false
     {
         setProblem(text);
@@ -60,10 +55,9 @@ export function StepUpPrompt({ onProved, onCancel }: StepUpPromptProps)
         return false;
     }
 
+    /** Still inside the press: the call sent again once proved takes no second one. */
     async function settle(proved: boolean)
     {
-        setPending(false);
-
         if (proved)
         {
             await onProved();
@@ -71,7 +65,7 @@ export function StepUpPrompt({ onProved, onCancel }: StepUpPromptProps)
     }
 
     return (
-        <form action={prove} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <form onSubmit={asSubmit(form => press(() => prove(form)))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             <p style={{ margin: 0 }}>Confirm it is you first: your second factor was last proved on this device too long ago.</p>
             <label style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem', fontSize: '0.875rem' }}>
                 {useRecoveryCode ? 'A recovery code (xxxxx-xxxxx)' : 'The code your authenticator app shows'}
@@ -88,7 +82,7 @@ export function StepUpPrompt({ onProved, onCancel }: StepUpPromptProps)
             <button type="button" disabled={pending} onClick={() => setUseRecoveryCode(!useRecoveryCode)}>
                 {useRecoveryCode ? 'Use the authenticator app' : 'Use a recovery code'}
             </button>
-            <button type="button" disabled={pending} onClick={proveWithPasskey}>Use a passkey</button>
+            <button type="button" disabled={pending} onClick={() => press(proveWithPasskey)}>Use a passkey</button>
             <button type="button" disabled={pending} onClick={onCancel}>Back</button>
         </form>
     );
