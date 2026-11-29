@@ -3064,6 +3064,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   renewal is `'renewal-required'`, and with a readable cookie a 5xx, an unreachable backend, the
   guard timeout and a rate limit are thrown. Not BREAKING: `null` was already in the return type;
   a caller that caught the exception to redirect still compiles and now takes its `null` branch.
+- **spfn: with `--code` the CLI does not ask for the code, and a dead code's line names a cancel
+  (#551).** Each line `spfn ops token` prints at the terminal page was written for one path and
+  printed on the others. With `--code` the run still said `sign in, choose "Let a terminal in", and
+  type the code it shows here.`, though the code was already on the command line; it now prints
+  `Using the code from --code. The number this terminal shows next is typed on the app's page:` and
+  the page's URL. Without `--code` the three lines are unchanged. A poll answered
+  `DeviceLinkExpiredError` printed `The code ran out, or the page's session ended, before this
+  terminal was let in.`, though the server answers that too for a code the issuer cancelled on the
+  page; it now reads `The code ran out, was cancelled on the page, or the page's session ended,
+  before this terminal was let in.`, as does the run's own stop at the code's expiry. The calls and
+  exits are unchanged.
 
 ### Changed
 

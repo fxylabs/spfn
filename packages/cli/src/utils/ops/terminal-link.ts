@@ -108,7 +108,8 @@ export interface Interrupts
 
 const NARROWED_REACH = 'opsTokens';
 
-const CODE_RAN_OUT = 'The code ran out, or the page\'s session ended, before this terminal was let in.';
+const CODE_RAN_OUT = 'The code ran out, was cancelled on the page, or the page\'s session ended, '
+    + 'before this terminal was let in.';
 
 /**
  * How long one poll asks the server to hold it while the page has not
@@ -222,11 +223,23 @@ export async function openLinkedSession(
     return { ...signed, link: { signal: interrupts.signal, keyExpiresAtMillis: approved.keyExpiresAtMillis } };
 }
 
+/**
+ * Where the page is. With `--code` the operator has already been there for the
+ * code, so they are told only that the number goes there next.
+ */
 function announcePage(page: TerminalPage, door: LinkDoor): void
 {
-    console.log('This app lets a terminal in from its own page. In your browser, open');
-    console.log(chalk.bold(`   ${page.pageUrl.href}`));
-    console.log('sign in, choose "Let a terminal in", and type the code it shows here.');
+    if (door.code === undefined)
+    {
+        console.log('This app lets a terminal in from its own page. In your browser, open');
+        console.log(chalk.bold(`   ${page.pageUrl.href}`));
+        console.log('sign in, choose "Let a terminal in", and type the code it shows here.');
+    }
+    else
+    {
+        console.log('Using the code from --code. The number this terminal shows next is typed on the app\'s page:');
+        console.log(chalk.bold(`   ${page.pageUrl.href}`));
+    }
 
     if (!worthOpening(page.pageUrl))
     {

@@ -278,6 +278,9 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(trace).toEqual(FULL_RUN);
         expect(exitCode).toBeUndefined();
         expect(prompt.mock.calls.flat().flat().map(question => question.type)).not.toContain('password');
+        expect(printed()).toContain('This app lets a terminal in from its own page. In your browser, open\n'
+            + `   ${PAGE_URL}\n`
+            + 'sign in, choose "Let a terminal in", and type the code it shows here.');
         expect(printed()).toContain('type the number 73');
         expect(printed()).toContain('ops tokens as you, for 5 minutes');
         expect(printed()).toContain('Signed this terminal out.');
@@ -397,6 +400,15 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
 
         expect(redeemBody.userCode).toBe('X');
         expect(prompt).not.toHaveBeenCalled();
+        expect(trace).toEqual(FULL_RUN);
+    });
+
+    it('K7: with --code the page is named, and the code is not asked for again', async () =>
+    {
+        await issue(['--code', 'WDJB-MJHT']);
+
+        expect(printed()).toContain(PAGE_URL);
+        expect(printed()).not.toContain('type the code');
         expect(trace).toEqual(FULL_RUN);
     });
 
@@ -599,7 +611,7 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         {
             outcome: 'an expiry', route: 'POST /_auth/device/link/poll',
             respond: () => refusal(400, 'DeviceLinkExpiredError'),
-            line: 'The code ran out, or the page\'s session ended, before this terminal was let in.',
+            line: 'The code ran out, was cancelled on the page, or the page\'s session ended, before this terminal was let in.',
         },
         {
             outcome: 'a sign-in the app refuses', route: 'POST /_auth/device/link/poll',
@@ -742,7 +754,7 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(exitCode).toBe(1);
         expect(pollTimes).toEqual([NOW, NOW + 5000, NOW + 10_000]);
         expect(trace.slice(-2)).toEqual(['POST /_auth/device/link/poll', 'exit']);
-        expect(printed()).toContain('The code ran out, or the page\'s session ended, before this terminal was let in.');
+        expect(printed()).toContain('The code ran out, was cancelled on the page, or the page\'s session ended, before this terminal was let in.');
     });
 
     it.each([
