@@ -3963,6 +3963,16 @@ asked for. An account without `ops:token:issue` — the permission `POST /_auth/
 requires; the built-in `admin` and `superadmin` roles hold it — is told the page is not for it:
 `issue` would let a terminal in whose key can issue nothing.
 
+**A bound account's terminal lists and revokes, and does not issue.** On a
+[bound](#session-binding) account `POST /_auth/ops-tokens` asks an `opsTokenIssue` passkey proof,
+which a terminal cannot make, so the key the page lets in can list and revoke ops tokens and its
+issuance answers 403 `PASSKEY_PROOF_REQUIRED`. The page still offers the link — listing and
+revoking from a terminal are worth having — and words the "no link yet" and `consumed` rows for
+it: issuing is done from a browser that holds the passkey. It knows the account is bound from
+`authApi.getSessionBinding.call()`, read in the server component (`mode: 'passkey'`), and from the
+403 `PASSKEY_PROOF_REQUIRED` that `issue` answers on the press, which only a bound account is
+asked — binding may have been turned on in another browser since the page loaded.
+
 **The control, and when the link is issued.** The CLI tells its operator to
 `choose "Let a terminal in"`, so the page names its control in those words. The page issues the
 link when that control is pressed, and never on load:
@@ -3994,17 +4004,23 @@ and `approved` until the key is collected):
 
 | state | the page shows | controls |
 |---|---|---|
-| no link yet | "Let a terminal — the `spfn` CLI — in to issue, list and revoke ops tokens as you, for at most" `maxKeyLifetimeMillis` (`getDeviceLinkTerminal`, read in the server component) | **Let a terminal in** → `issue`, in the order above |
+| no link yet | "Let a terminal — the `spfn` CLI — in to issue, list and revoke ops tokens as you, for at most" `maxKeyLifetimeMillis` (`getDeviceLinkTerminal`, read in the server component). A bound account: "Let a terminal — the `spfn` CLI — in to list and revoke ops tokens as you, for at most" `maxKeyLifetimeMillis` ". It cannot issue them: issue tokens from a browser that holds your passkey." | **Let a terminal in** → `issue`, in the order above |
 | `issued` | the code, large; a countdown to `expiresAtMillis`; "Type it into your terminal. Never read this code to anyone — nobody, support included, needs it." | **Cancel** → `cancel` → "Cancelled. Nothing was let in." |
 | `redeemed` | "A terminal used the code:" its `deviceName`, `platform`, `fingerprintPrefix` and `redeemedAtMillis`; a two-digit box with no prefill and no autocomplete; "Type only the number your own terminal shows; never one someone tells you. If your terminal shows an error and no number, press Refuse." | **Let it in** → `confirm` with the typed number as `choice` — on 403 `STEP_UP_REQUIRED` it steps up and sends the same number again. **Refuse** → `deny` |
 | `approved` | "The terminal is in for at most" `keyLifetimeMillis` ", and every token it issues is listed and announced." | **Cancel** → `cancel` → "Cancelled before the terminal took its key. Nothing was let in." A 409 `DeviceLinkAlreadyHandledError` means the terminal took the key first: show `consumed` |
-| `consumed` | "The terminal has its key. It may issue, list and revoke ops tokens as you for at most" `keyLifetimeMillis` "from now, and signs out when its command ends." To cut it off sooner: sign that key out — `listKeys`, the key with `reach: 'opsTokens'` and the `fingerprintPrefix` shown at `redeemed`, then `revokeKey` with its `keyId` ([Registered devices](#registered-devices-key-management)) | **Let a terminal in** |
-| `denied`, or `status` answers 400 `DeviceLinkExpiredError` | after a wrong number: "That is not your terminal's number. Nothing was let in." After Refuse: "Refused." When the code ran out: "The code ran out. Nothing was let in." | **Let a terminal in** |
+| `consumed` | "The terminal has its key. It may issue, list and revoke ops tokens as you for at most" `keyLifetimeMillis` "from now, and signs out when its command ends." A bound account: "The terminal has its key. It may list and revoke ops tokens as you for at most" `keyLifetimeMillis` "from now, and signs out when its command ends. It cannot issue them: issue tokens from a browser that holds your passkey." To cut it off sooner: sign that key out — `listKeys`, the key with `reach: 'opsTokens'` and the `fingerprintPrefix` shown at `redeemed`, then `revokeKey` with its `keyId` ([Registered devices](#registered-devices-key-management)) | **Let a terminal in** |
+| `denied`, or `status` answers 400 `DeviceLinkExpiredError` | after a wrong number: "That is not your terminal's number. Nothing was let in." After Refuse: "Refused." When the code ran out: "The code ran out, or a newer one replaced it. Nothing was let in." | **Let a terminal in** |
 
 **After its own Cancel**, the page keeps "Cancelled". `cancel` answers the link as `expired` and
 wakes the `status` long poll the page is still holding, and that read answers 400
 `DeviceLinkExpiredError` — which the table words as the code running out. The page knows what it
-just did, so it does not let that answer replace "Cancelled". The terminal is told only that the
+just did, so it does not let that answer replace "Cancelled".
+
+**A code replaced from another tab** answers as one that ran out. One link is live per issuing key,
+and every tab of a browser signs with the same key: a press of **Let a terminal in** in a second
+tab ends the link the first tab shows, and the first tab's long poll answers 400
+`DeviceLinkExpiredError` — the answer a code past its time gets. The page cannot tell the two
+apart, so its line names both. The terminal is told only that the
 code ran out: its poll answers the same 400, and the CLI prints that line for it (the
 [CLI README](../cli/README.md) owns what the terminal says).
 
@@ -4034,7 +4050,7 @@ classes and not their parents in `@spfn/core/errors`: `DeviceLinkWrongMatchError
 | `StepUpRequiredError` | 403 `STEP_UP_REQUIRED` | `issueDeviceLink`, `confirmDeviceLink` | steps up, then sends the same call again |
 | `PasskeyProofRequiredError` | 403 `PASSKEY_PROOF_REQUIRED` | `issueDeviceLink` | `provePasskey(authApi, 'linkIssue')`, then `issue` again with `passkeyResponse: proof.passkeyResponse` |
 | `DeviceLinkWrongMatchError` | 400 | `confirmDeviceLink` | the link is `denied`: "That is not your terminal's number." |
-| `DeviceLinkExpiredError` | 400 | `getDeviceLinkStatus`, `confirmDeviceLink`, `denyDeviceLink`, `cancelDeviceLink` | the code ran out — or, after its own Cancel, "Cancelled" |
+| `DeviceLinkExpiredError` | 400 | `getDeviceLinkStatus`, `confirmDeviceLink`, `denyDeviceLink`, `cancelDeviceLink` | the code ran out or was replaced — or, after its own Cancel, "Cancelled" |
 | `DeviceLinkAlreadyHandledError` | 409 | `confirmDeviceLink`, `denyDeviceLink` once the link is decided; `cancelDeviceLink` once it is `denied` or `consumed` | the link moved without this press: on Cancel from `approved`, show `consumed`; otherwise read `status` |
 | `DeviceLinkNotRedeemedError` | 409 | `confirmDeviceLink`, `denyDeviceLink` while `issued` | not reached from the table's controls; read `status` |
 | `DeviceLinkNotFoundError` | 404 | `getDeviceLinkStatus`, `confirmDeviceLink`, `denyDeviceLink`, `cancelDeviceLink` | the link is not this browser's key's — the browser signed in again since `issue`: back to no link |
@@ -4939,16 +4955,22 @@ it, so the device that marks one steps up before it may change the second factor
 
 The security page reads the account's state in its server component, through the isomorphic
 `authApi` (the session cookie goes with the call). The calls that change something run from a
-client component, in the browser.
+client component, in the browser. The page below offers TOTP; under a policy whose `methods` do
+not list `'totp'`, `mfaTotpEnroll` is not an enrolment route, and the page offers a passkey
+([`enrollPasskey`](#passkeys-webauthn)) instead, carrying the return path the same way.
 
 ```tsx
 // app/account/security/page.tsx — a server component, after its own check
 // (see "How do I protect a page")
 import { authApi } from '@spfn/auth';
+import { isSafeReturnPath } from '@spfn/auth/nextjs/server';
 import { TotpEnrolment } from './totp-enrolment';
 
-export default async function SecurityPage()
+export default async function SecurityPage({ searchParams }: { searchParams: Promise<{ returnUrl?: string | string[] }> })
 {
+    // Where a protected page sent the visitor from; a repeated parameter is no return path
+    const { returnUrl } = await searchParams;
+    const returnPath = typeof returnUrl === 'string' && isSafeReturnPath(returnUrl) ? returnUrl : '/account/security';
     const status = await authApi.mfaStatus.call({});
     // → { enrolled, methods: ('totp' | 'passkey')[], recoveryCodesRemaining }
 
@@ -4957,7 +4979,7 @@ export default async function SecurityPage()
         return <p>Your authenticator app is on. {status.recoveryCodesRemaining} recovery codes left.</p>;
     }
 
-    return <TotpEnrolment />;
+    return <TotpEnrolment returnPath={returnPath} />;
 }
 ```
 
@@ -4966,49 +4988,111 @@ export default async function SecurityPage()
 'use client';
 import { useState } from 'react';
 import { authApi } from '@spfn/auth';
-import { MfaVerificationFailedError, SecondFactorLockedError } from '@spfn/auth/errors';
+import { stepUpWithPasskey } from '@spfn/auth/client';
+import {
+    MfaAlreadyEnrolledError,
+    MfaNotEnrolledError,
+    MfaVerificationFailedError,
+    SecondFactorLockedError,
+    StepUpRequiredError,
+} from '@spfn/auth/errors';
 
-export function TotpEnrolment()
+type Retry = () => Promise<void>;
+
+export function TotpEnrolment({ returnPath }: { returnPath: string })
 {
     const [pending, setPending] = useState<{ secret: string; otpauthUri: string } | null>(null);
     const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+    const [alreadyOn, setAlreadyOn] = useState(false);
+    const [stepUpFor, setStepUpFor] = useState<Retry | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
+
+    function refused(error: unknown, retry: Retry)
+    {
+        if (error instanceof StepUpRequiredError)
+        {
+            setStepUpFor(() => retry);   // a step-up, then the same call again
+        }
+        else if (error instanceof MfaAlreadyEnrolledError)
+        {
+            setAlreadyOn(true);
+        }
+        else if (error instanceof MfaNotEnrolledError)
+        {
+            setPending(null);   // back to the start button: enrol again
+            setProblem('This set-up was ended on another device or by a password change. Start again.');
+        }
+        else
+        {
+            setProblem(error instanceof MfaVerificationFailedError ? 'That code did not verify. Try the next one.'
+                : error instanceof SecondFactorLockedError ? 'Too many wrong codes. Try again later.'
+                : 'Something went wrong. Try again.');
+        }
+    }
 
     async function start()
     {
-        setPending(await authApi.mfaTotpEnroll.call({ body: {} }));
+        setProblem(null);
+        await authApi.mfaTotpEnroll.call({ body: {} }).then(setPending, (error: unknown) => refused(error, start));
     }
 
-    async function confirm(form: FormData)
+    async function confirm(code: string)
     {
-        const confirmed = await authApi.mfaTotpConfirm.call({ body: { code: String(form.get('code')) } })
-            .catch((error: unknown) =>
-            {
-                setProblem(error instanceof MfaVerificationFailedError ? 'That code did not verify. Try the next one.'
-                    : error instanceof SecondFactorLockedError ? 'Too many wrong codes. Try again later.'
-                    : 'Something went wrong. Try again.');
+        setProblem(null);
+        await authApi.mfaTotpConfirm.call({ body: { code } }).then(
+            confirmed => setRecoveryCodes(confirmed.recoveryCodes),
+            (error: unknown) => refused(error, () => confirm(code)),
+        );
+    }
 
-                return null;
-            });
+    async function stepUp(retry: Retry)
+    {
+        const proved = await stepUpWithPasskey(authApi).then(result => result.ok, () => false);
 
-        if (confirmed)
+        if (!proved)
         {
-            setRecoveryCodes(confirmed.recoveryCodes);
+            setProblem('Your passkey did not confirm it is you. Try again.');
+
+            return;
         }
+
+        setStepUpFor(null);
+        await retry();
     }
 
     if (recoveryCodes)
     {
-        return <ol>{recoveryCodes.map(code => <li key={code}>{code}</li>)}</ol>;
+        return <RecoveryCodes codes={recoveryCodes} returnPath={returnPath} />;
+    }
+
+    if (alreadyOn)
+    {
+        return <p>Your authenticator app is already on. <a href={returnPath}>Continue</a></p>;
+    }
+
+    if (stepUpFor)
+    {
+        return (
+            <>
+                <p>Confirm it is you with your passkey first.</p>
+                {problem && <p>{problem}</p>}
+                <button onClick={() => stepUp(stepUpFor)}>Confirm with your passkey</button>
+            </>
+        );
     }
 
     if (!pending)
     {
-        return <button onClick={start}>Set up an authenticator app</button>;
+        return (
+            <>
+                {problem && <p>{problem}</p>}
+                <button onClick={start}>Set up an authenticator app</button>
+            </>
+        );
     }
 
     return (
-        <form action={confirm}>
+        <form action={(form) => confirm(String(form.get('code')))}>
             <QrCode value={pending.otpauthUri} />
             <p>Or type this key: <code>{pending.secret}</code></p>
             <input name="code" inputMode="numeric" autoComplete="one-time-code" />
@@ -5017,24 +5101,52 @@ export function TotpEnrolment()
         </form>
     );
 }
+
+// Shown once; the visitor goes back only after saying they are written down
+function RecoveryCodes({ codes, returnPath }: { codes: string[]; returnPath: string })
+{
+    return (
+        <>
+            <p>Your authenticator app is on.</p>
+            {codes.length > 0 && <p>Write these recovery codes down. Each signs you in once without the app; they are not shown again.</p>}
+            <ol>{codes.map(code => <li key={code}>{code}</li>)}</ol>
+            <button onClick={() => window.location.assign(returnPath)}>
+                {codes.length > 0 ? 'I have written them down' : 'Continue'}
+            </button>
+        </>
+    );
+}
 ```
 
 - **`mfaTotpEnroll.call({ body: {} })`** answers `{ secret, otpauthUri }`. Draw the `otpauth://`
   URI as a QR code — the package draws none — and show the base32 secret as text, for an app that
   cannot scan. Nothing is enrolled yet, and nothing reads the secret back: calling it again
-  replaces it. On a confirmed enrolment it is 409 `MfaAlreadyEnrolledError`. On an enrolled account
-  (adding TOTP beside a passkey) it asks the step-up window first, as the
-  [table above](#the-step-up-window) says.
+  replaces it. On a confirmed enrolment it is 409 `MfaAlreadyEnrolledError` — say so, and go on
+  (another tab may have finished the enrolment). On an enrolled account (adding TOTP beside a
+  passkey) it asks the step-up window first, as the [table above](#the-step-up-window) says: 403
+  `STEP_UP_REQUIRED`, and the page steps up and calls it again.
 - **`mfaTotpConfirm.call({ body: { code } })`** spends the first code and answers
   `{ recoveryCodes }`: ten codes, shown this once and never again — the page says to write them
   down — and `[]` under `recoveryCodes: false`. A wrong code is 401 `MfaVerificationFailedError`,
   and the pending secret stays for another try. Five wrong proofs in fifteen minutes lock the
   factor: 429 `SecondFactorLockedError` until `Retry-After`. From another session, or after a
-  password change or a sign-out of every other device, it is 400 `MfaNotEnrolledError`: enrol
-  again. An account that enrolled another factor since `enroll` is asked its step-up here (403
-  `STEP_UP_REQUIRED`). In the [enrolment-only state](#enrolling-when-the-account-already-holds-a-credential),
-  an account that already holds a credential proves it on this device (`mfa/step-up`) before
-  either call.
+  password change or a sign-out of every other device, it is 400 `MfaNotEnrolledError`: the
+  pending secret is gone, so the page drops it and enrols again from the start — a new secret,
+  a new QR code. An account that enrolled another factor since `enroll` is asked its step-up here
+  (403 `STEP_UP_REQUIRED`); after it, the same code goes again. In the
+  [enrolment-only state](#enrolling-when-the-account-already-holds-a-credential), an account that
+  already holds a credential proves it on this device (`mfa/step-up`) before either call: either
+  call answers 403 `STEP_UP_REQUIRED` until it has.
+- **The step-up from this page** is `stepUpWithPasskey(authApi)`, run from a press: the credential
+  an account holds beside the TOTP it is adding is a passkey, and some browsers (Safari) run a
+  passkey ceremony only from a press. An account whose proof is a recovery code steps up with
+  `mfaStepUp.call({ body: { recoveryCode } })` instead, as the step-up with a code below does with
+  `{ code }`.
+- **The return path.** The page reads `?returnUrl=`, as every page on the
+  [sign-in side](#how-do-i-protect-a-page-and-come-back-to-it-after-sign-in) does, and goes there
+  with a full navigation only when the visitor says the recovery codes are written down — so the
+  server reads the session the enrolment freed, and the codes are not skipped. Without a return
+  path it comes back to itself, which then shows the factor on.
 - **`mfaStatus.call({})`** answers `{ enrolled, methods, recoveryCodesRemaining }`, and never a
   secret. Read it in the server component to choose between the enrolment and the "on" screen, and
   warn at two codes remaining.
@@ -5068,8 +5180,15 @@ async function signOutOtherDevices(askForCode: () => Promise<string>)
 assertion; `stepUpWithPasskey` sends that one), and answers 204. Its refusals are those of
 `mfaTotpConfirm`: 401 `MfaVerificationFailedError`, 429 `SecondFactorLockedError`.
 
-**What opens this device's step-up window:** `mfaTotpConfirm` and `mfaStepUp` (and
-`stepUpWithPasskey`, which ends in it). `mfaTotpEnroll` and `mfaStatus` open nothing.
+**What opens this device's step-up window** — the whole list is in
+[the step-up window](#the-step-up-window): on this page, `mfaTotpConfirm` and `mfaStepUp` (and
+`stepUpWithPasskey`, which ends in it); before it, the sign-in's second step (`mfaVerify`, which
+`useMfaConfirm` and the `completeMfaWith*` helpers call) and, in the enrolment-only state, the
+passkey registration that marks the account's first passkey factor; and a key replacement —
+`rotateKey`, a renewal, a sign-in whose `replacementProof` the old key signed — carries an open
+window over to the new key. So an administrator who has just taken the sign-in's second step
+issues on the [terminal link page](#the-terminal-link-page) without being asked again, until the
+window closes. `mfaTotpEnroll` and `mfaStatus` open nothing.
 
 #### Step-up on a new device
 
@@ -5208,14 +5327,15 @@ import { redirect } from 'next/navigation';
 import { getSession, isSafeReturnPath } from '@spfn/auth/nextjs/server';
 import { MfaForm } from './mfa-form';
 
-export default async function MfaPage({ searchParams }: { searchParams: Promise<{ returnUrl?: string }> })
+export default async function MfaPage({ searchParams }: { searchParams: Promise<{ returnUrl?: string | string[] }> })
 {
+    // A repeated parameter arrives as an array, and is no return path
     const { returnUrl } = await searchParams;
 
     // Already signed in: nothing to confirm.
     if (await getSession())
     {
-        redirect(returnUrl && isSafeReturnPath(returnUrl) ? returnUrl : '/');
+        redirect(typeof returnUrl === 'string' && isSafeReturnPath(returnUrl) ? returnUrl : '/');
     }
 
     return <MfaForm />;
@@ -5606,6 +5726,24 @@ export function RenewSession({ returnTo }: { returnTo: string })
             location.href = returnTo;
         }
     }}>Confirm it's you</button>;
+}
+```
+
+Its page — at `SPFN_AUTH_SESSION_RENEW_PATH` — reads the `?returnUrl=` a
+[protected page](#how-do-i-protect-a-page-and-come-back-to-it-after-sign-in) sent, through
+`isSafeReturnPath`, so the renewed session lands back where it was refused. A repeated parameter
+arrives as an array and is no return path:
+
+```tsx
+// app/auth/renew/page.tsx — a server component
+import { isSafeReturnPath } from '@spfn/auth/nextjs/server';
+import { RenewSession } from './renew-session';
+
+export default async function RenewPage({ searchParams }: { searchParams: Promise<{ returnUrl?: string | string[] }> })
+{
+    const { returnUrl } = await searchParams;
+
+    return <RenewSession returnTo={typeof returnUrl === 'string' && isSafeReturnPath(returnUrl) ? returnUrl : '/'} />;
 }
 ```
 
@@ -6844,13 +6982,24 @@ export default async function TerminalPage()
 
     const terminal = await authApi.getDeviceLinkTerminal.call({});
 
-    return terminal.offered ? <TerminalLink maxKeyLifetimeMillis={terminal.maxKeyLifetimeMillis} /> : <p>This app offers no terminal page.</p>;
+    if (!terminal.offered)
+    {
+        return <p>This app offers no terminal page.</p>;
+    }
+
+    // Bound: the terminal will list and revoke, and not issue
+    const binding = await authApi.getSessionBinding.call();
+
+    return <TerminalLink maxKeyLifetimeMillis={terminal.maxKeyLifetimeMillis} bound={binding.mode === 'passkey'} />;
 }
 ```
 
 **On the sign-in side**, every page on the way takes the return path through `isSafeReturnPath`
 (from `@spfn/auth/nextjs/server` in a server component, `@spfn/auth/nextjs/client` in a client
-one) and carries it on, so the visitor lands where they started:
+one) and carries it on, so the visitor lands where they started. Next.js hands `searchParams` a
+repeated parameter (`?returnUrl=/a&returnUrl=/b`) as an array, and `isSafeReturnPath` takes a
+string only — it throws on anything else — so a page types the value as
+`string | string[] | undefined` and checks only a string: a repeated parameter is no return path.
 
 - **The sign-in page** reads `?returnUrl=` and hands the path to its form. When the sign-in
   completes, the form does a full navigation (`window.location.assign`) to the path, so the server
@@ -6862,17 +7011,25 @@ one) and carries it on, so the visitor lands where they started:
   its path. Once `changePassword` answers 204, the change page navigates to that path, and the
   same session is admitted there. An enrolled account steps up first: the change answers 403
   `STEP_UP_REQUIRED` until it has.
+- **A renewal.** The renewal page reads `?returnUrl=` as the sign-in page does and hands it to
+  `RenewSession`, which navigates there once `renewSession` succeeds
+  ([the renewal page](#session-binding)).
+- **A required second factor.** The enrolment page reads `?returnUrl=` the same way and goes there
+  once the factor is on — after the recovery codes have been shown and the visitor has said they
+  are written down, never instead of them
+  ([from a Next.js page](#enrolling-and-stepping-up-from-a-nextjs-page)).
 
 ```tsx
 // app/auth/login/page.tsx — a server component
 import { isSafeReturnPath } from '@spfn/auth/nextjs/server';
 import { SignInForm } from './sign-in-form';
 
-export default async function SignInPage({ searchParams }: { searchParams: Promise<{ returnUrl?: string }> })
+export default async function SignInPage({ searchParams }: { searchParams: Promise<{ returnUrl?: string | string[] }> })
 {
+    // A repeated parameter arrives as an array, and is no return path
     const { returnUrl } = await searchParams;
 
-    return <SignInForm returnPath={returnUrl && isSafeReturnPath(returnUrl) ? returnUrl : '/'} />;
+    return <SignInForm returnPath={typeof returnUrl === 'string' && isSafeReturnPath(returnUrl) ? returnUrl : '/'} />;
 }
 ```
 
