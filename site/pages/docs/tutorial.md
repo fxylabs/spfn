@@ -60,59 +60,90 @@ Auth wires into an SPFN app at exactly four places. Miss one and you get 401s or
 missing tables — check all four.
 
 **① Server lifecycle** — validates auth env before the DB connects, then seeds
-admin accounts and initializes RBAC once it's ready (`src/server/server.config.ts`):
+admin accounts and initializes RBAC once it's ready. Shortened from
+`src/server/server.config.ts`: the doc comment and the `configureAuth` call that makes Battle.net
+a link-only provider are left out; `USER_SETTINGS` is the one per-person setting the example
+declares, and `createAuthLifecycle()` alone is enough for this tutorial:
 
 ```ts
+import { Type } from '@sinclair/typebox';
 import { defineServerConfig } from '@spfn/core/server';
-import { createAuthLifecycle } from '@spfn/auth/server';
+import { createAuthLifecycle, defineUserSettings } from '@spfn/auth/server';
 import { appRouter } from '@/server/router';
+
+const USER_SETTINGS = defineUserSettings([
+    {
+        key: 'notifications.digest',
+        schema: Type.Union([Type.Literal('daily'), Type.Literal('weekly'), Type.Literal('off')]),
+        default: 'daily',
+    },
+]);
 
 export default defineServerConfig()
     .routes(appRouter)
-    .lifecycle(createAuthLifecycle())
+    .lifecycle(createAuthLifecycle({ userSettings: USER_SETTINGS }))
     .build();
 ```
 
 **② Router** — mount the auth routes as a *package* and apply authentication
-*globally* (`src/server/router.ts`):
+*globally*. Shortened from `src/server/router.ts`: its doc comments are left out. `opsRouter`
+mounts the `spfn ops` surface, which [Prototype to Production](./prototype-to-production.md)
+covers; this tutorial needs `authRouter` alone:
 
 ```ts
 import { defineRouter } from '@spfn/core/route';
 import { authRouter, authenticate } from '@spfn/auth/server';
+import { getRoot } from './routes/root';
 import { getMe } from './routes/me';
-import { listExamples, createExample } from './routes/examples';
+import { listExamples, getExample, createExample, updateExample, deleteExample } from './routes/examples';
+import { opsRouter } from './routes/ops';
 
-export const appRouter = defineRouter({ getMe, listExamples, createExample })
-    .packages([authRouter])   // mounts /_auth/* and exposes routes on authApi
-    .use([authenticate]);     // global auth; public routes opt out per-route
+export const appRouter = defineRouter({
+    getRoot,
+    getMe,
+    listExamples,
+    getExample,
+    createExample,
+    updateExample,
+    deleteExample,
+})
+    .packages([authRouter, opsRouter])   // /_auth/* (authApi) + /_ops/* (spfn ops CLI)
+    .use([authenticate]);                // global auth; public routes opt out per-route
 
 export type AppRouter = typeof appRouter;
 ```
 
 Two things people miss here: auth routers register through `.packages([authRouter])`
 — not as a plain route entry — and `.use([authenticate])` protects **everything**,
-so public routes must opt out explicitly:
+so public routes must opt out explicitly. Shortened from `src/server/routes/examples.ts`: the
+route's input schema and its handler's body are left out:
 
 ```ts
 export const listExamples = route.get('/examples')
-    .skip(['auth'])           // public read — no session required
+    .skip(['auth'])   // public read — opt out of global authenticate
     .handler(async (c) => { /* … */ });
 ```
 
-**③ RPC proxy interceptor** — one side-effect import in the proxy route
-(`src/app/api/rpc/[routeName]/route.ts`). Without it every protected call 401s,
-because nothing signs the outbound requests:
+**③ RPC proxy interceptor** — one side-effect import in the proxy route. Without it every
+protected call 401s, because nothing signs the outbound requests. Shortened from
+`src/app/api/rpc/[routeName]/route.ts`: its doc comment is left out, and the comment on the
+first import is new:
 
 ```ts
 import '@spfn/auth/nextjs/api';   // self-registers the auth interceptor — MUST come first
 import { createRpcProxy } from '@spfn/core/nextjs/server';
+import { eventRouteMap } from '@spfn/core/event';
 import { routeMap } from '@/generated/route-map';
 
-export const { GET, POST } = createRpcProxy({ routeMap });
+export const { GET, POST } = createRpcProxy({
+    routeMap: { ...routeMap, ...eventRouteMap },
+});
 ```
 
 No auth route map is merged: the generated `routeMap` carries the routes of every package
-router the app router mounts with `.packages()`, `authRouter`'s included.
+router the app router mounts with `.packages()`, `authRouter`'s included. `eventRouteMap` is
+merged by hand because it is a hand-written constant rather than a mounted router, so nothing
+generates it.
 
 **④ Migrations** — auth ships its tables (users, keys, roles, …) as package
 migrations:
@@ -179,9 +210,13 @@ does the heavy lifting on success — generates the signing key pair and saves t
 encrypted session cookie. Navigate with a full page load (not `router.push`) so
 Server Components re-read the fresh session. Where it navigates depends on the answer: a
 sign-in can need a second step, or a password change first, and the page the visitor came
-from rides along as the return path. The block below is `src/app/components/login-form.tsx`
-shortened — its doc comments, the inputs' labels and the inline styles are left out; the
-logic is the file's, line for line:
+from rides along as the return path. The sign-in is a press that refuses a second submit in
+the submit event itself, from a ref set by the first, because a disabled button only holds once
+React has drawn it, and a second submit before that would register a second key and, for an
+account with a second factor, open a second challenge. The block below is
+`src/app/components/login-form.tsx` shortened — its doc comments, the inputs' labels and the
+inline styles are left out; the logic is the file's, line for line. `usePress`, `asSubmit` and
+`leaveFor` come from `src/lib/use-press.ts`: copy it from the example.
 
 ```tsx
 'use client';
@@ -190,38 +225,37 @@ import { authApi } from '@spfn/auth';
 import { InvalidCredentialsError } from '@spfn/auth/errors';
 import { useState } from 'react';
 
+import { asSubmit, leaveFor, usePress } from '@/lib/use-press';
+
 type LoginResult = Awaited<ReturnType<typeof authApi.login.call>>;
 
 export function LoginForm({ returnPath }: { returnPath: string })
 {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
-    const [pending, setPending] = useState(false);
+    const [pending, press] = usePress();
     const [error, setError] = useState<string | null>(null);
 
-    async function submit(event: React.FormEvent)
+    async function signIn()
     {
-        event.preventDefault();
-        setPending(true);
         setError(null);
-
-        try
-        {
-            const result = await authApi.login.call({ body: { email, password } });
-
-            window.location.assign(nextPathOf(result, returnPath));
-        }
-        catch (error)
+        const result = await authApi.login.call({ body: { email, password } }).catch((error: unknown) =>
         {
             setError(error instanceof InvalidCredentialsError
                 ? 'Wrong email or password (seeded admin: see .env.server).'
                 : 'Something went wrong. Try again.');
-            setPending(false);
+
+            return null;
+        });
+
+        if (result)
+        {
+            await leaveFor(nextPathOf(result, returnPath));
         }
     }
 
     return (
-        <form onSubmit={submit}>
+        <form onSubmit={asSubmit(() => press(signIn))}>
             <input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} />
             <input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
             {error && <p>{error}</p>}
@@ -366,18 +400,31 @@ export default async function DashboardPage()
 }
 ```
 
-`getMe` on the server side reads the authenticated user with `getAuth(c)`:
+`getMe` on the server side reads the authenticated user with `getAuth(c)`, and the linked
+social accounts from `socialAccountsRepository` — never their tokens. Shortened from
+`src/server/routes/me.ts`: the doc comment and the comment on `connections` are left out:
 
 ```ts
 import { route } from '@spfn/core/route';
-import { getAuth } from '@spfn/auth/server';
+import { getAuth, socialAccountsRepository } from '@spfn/auth/server';
 
 export const getMe = route.get('/me')
     .handler(async (c) =>
     {
-        const { user, userId, role } = getAuth(c);
+        const { user, userId, role, locale } = getAuth(c);
+        const socialAccounts = await socialAccountsRepository.findByUserId(Number(userId));
 
-        return { id: userId, email: user.email, role };
+        return {
+            id: userId,
+            email: user.email,
+            username: user.username,
+            role,
+            locale,
+            connections: socialAccounts.map(account => ({
+                provider: account.provider,
+                providerHandle: account.providerHandle,
+            })),
+        };
     });
 ```
 
@@ -435,20 +482,31 @@ SPFN_AUTH_GOOGLE_CLIENT_SECRET=<client secret>
 (GitHub, Kakao, Naver, and Apple are built in the same way — `SPFN_AUTH_GITHUB_*`,
 `SPFN_AUTH_KAKAO_*` etc.; more providers plug in via the OAuth provider registry.)
 
-The login button asks the backend for Google's auth URL and follows it:
+A login button asks the backend for its provider's auth URL, carrying the return path along,
+and follows it. Shortened from `src/app/components/oauth-login-buttons.tsx`: the block is the
+function a button calls, cut out of the component; the provider list, the state `startLogin`
+sets, the listing of configured providers and the buttons are left out:
 
 ```tsx
-'use client';
-
-import { authApi } from '@spfn/auth';
-
-async function startLogin()
+async function startLogin(provider: DemoProvider)
 {
-    const { authUrl } = await authApi.getProviderOAuthUrl.call({
-        params: { provider: 'google' },
-        body: { returnUrl: '/' },
-    });
-    window.location.assign(authUrl);
+    setPending(provider);
+    setStatus(`Starting ${provider} login...`);
+
+    try
+    {
+        const { authUrl } = await authApi.getProviderOAuthUrl.call({
+            params: { provider },
+            body: { returnUrl: returnPath },
+        });
+
+        window.location.assign(authUrl);
+    }
+    catch
+    {
+        setPending(null);
+        setStatus(`Could not start ${provider} login. Check credentials and callback URL settings.`);
+    }
 }
 ```
 
