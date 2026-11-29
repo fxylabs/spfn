@@ -8,6 +8,10 @@
  * on the cache path, the delivery callback) rejected. The job-queue fan-out had
  * the same shape. An `async` subscriber that rejected was contained.
  *
+ * S6 pins that every subscriber starts inside `emit`, before it returns, in
+ * registration order, none waiting for another. Job-queue senders are not
+ * pinned the same way: `emit` starts them only after the subscribers settle.
+ *
  * A `localOnly` subscriber runs through the same `createHandlerManager().trigger`
  * as a plain one, so S1 covers it.
  *
@@ -18,6 +22,7 @@
  * | S3  | two job-queue senders, the 1st throws                   | the 2nd sender skipped, no job-queue error line, `emit` rejecting   |
  * | S4  | twin: 1st subscriber `async` and rejects                | the contained failure logged twice, or a later subscriber skipped   |
  * | S5  | twin: subscriber returns nothing, synchronously         | a subscriber that succeeds without a promise read as a failure      |
+ * | S6  | twin: plain, slow `async`, plain subscriber; no thrower | a call put off past `emit`'s return, or one awaiting the one before |
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -150,6 +155,34 @@ describe('twins that do not move', () =>
         await expect(event.emit({ n: 5 })).resolves.toBeUndefined();
 
         expect(only).toHaveBeenCalledWith({ n: 5 });
+        expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it('S6 subscribers start inside emit, in registration order, none waiting for another', async () =>
+    {
+        const event = defineEvent('test.s6', schema);
+        const order: string[] = [];
+        event.subscribe(() =>
+        {
+            order.push('A');
+        });
+        event.subscribe(async () =>
+        {
+            order.push('C');
+            await new Promise(resolve => setTimeout(resolve, 5));
+            order.push('C-end');
+        });
+        event.subscribe(() =>
+        {
+            order.push('D');
+        });
+
+        const pending = event.emit({ n: 6 });
+        const atReturn = [...order];
+        await pending;
+
+        expect(atReturn).toEqual(['A', 'C', 'D']);
+        expect(order).toEqual(['A', 'C', 'D', 'C-end']);
         expect(logger.error).not.toHaveBeenCalled();
     });
 });
