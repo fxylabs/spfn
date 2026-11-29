@@ -303,7 +303,7 @@ describe('spfn ops — a failure in words', () =>
     {
         vi.spyOn(globalThis, 'fetch').mockResolvedValue(brokenOff());
 
-        expectWords(await ran('list'), `The answer from the app at ${APP} broke off (other side closed).`);
+        expectWords(await ran('list'), `The answer from the app at ${APP} could not be read (other side closed).`);
     });
 
     it('B2 — call, the invocation\'s answer breaks off: the app URL and the reason', async () =>
@@ -313,14 +313,24 @@ describe('spfn ops — a failure in words', () =>
             .mockResolvedValueOnce(brokenOff());
 
         expectWords(await ran('call', 'forgetKey', '--param', 'key=k1', '--yes'),
-            `The answer from the app at ${APP} broke off (other side closed).`);
+            `The answer from the app at ${APP} could not be read (other side closed).`);
+    });
+
+    it('B3 — list, an answer the app encoded wrongly: it could not be read, not that it broke off', async () =>
+    {
+        // What `text()` rejects with for `content-encoding: gzip` over a body that is not gzip.
+        const undecodable = Object.assign(new Error('incorrect header check'), { code: 'Z_DATA_ERROR' });
+        const encoded = { status: 200, text: async () => Promise.reject(new TypeError('terminated', { cause: undecodable })) } as Response;
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(encoded);
+
+        expectWords(await ran('list'), `The answer from the app at ${APP} could not be read (incorrect header check).`);
     });
 
     it.each([
         ['no answer', () => Promise.reject(unreachable('connect ECONNREFUSED 127.0.0.1:8790')),
             'No answer from the app at http://localhost:8790/?[2Jx (connect ECONNREFUSED 127.0.0.1:8790).'],
         ['an answer broken off', async () => brokenOff(),
-            'The answer from the app at http://localhost:8790/?[2Jx broke off (other side closed).'],
+            'The answer from the app at http://localhost:8790/?[2Jx could not be read (other side closed).'],
     ])('C1 — %s: the app URL in the line is cleaned like the reason', async (_kind, fetched, line) =>
     {
         vi.spyOn(globalThis, 'fetch').mockImplementation(fetched);

@@ -107,7 +107,7 @@ async function request(
     }).catch((error: unknown) => Promise.reject(asNetworkFailure(error, `No answer from the app at ${plain(appUrl)}`)));
 
     const text = await response.text()
-        .catch((error: unknown) => Promise.reject(asNetworkFailure(error, `The answer from the app at ${plain(appUrl)} broke off`)));
+        .catch((error: unknown) => Promise.reject(asNetworkFailure(error, `The answer from the app at ${plain(appUrl)} could not be read`)));
     let parsed: unknown = text;
     try
     {

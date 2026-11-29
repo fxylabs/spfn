@@ -2243,9 +2243,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that is missing, empty or a dot segment reached the binary's last resort, which printed
   `Error: Error: The app refused the ops token …` with seven frames of install paths. They now print
   `❌ <words>`, exit 1, the way `spfn ops token` prints its own. A failure of the network reads
-  `No answer from the app at <appUrl> (<the network's reason>).`, or, for an answer that breaks off
-  after the request was sent, `The answer from the app at <appUrl> broke off (<the network's
-  reason>).` — `fetch failed` and `terminated` said nothing. The reason is the cause's message, or
+  `No answer from the app at <appUrl> (<the network's reason>).`, or, for an answer that cannot be
+  read after the request was sent — broken off, or encoded wrongly — `The answer from the app at
+  <appUrl> could not be read (<the reason>).` — `fetch failed` and `terminated` said nothing. The reason is the cause's message, or
   where that is empty (`localhost` on `::1` and `127.0.0.1`, both refused) the reasons its `errors`
   carry, each once, or its code; it and the app URL have control characters replaced. Only the
   network's failures are worded this way: a rejection whose cause is a `TypeError` — `Invalid URL`,

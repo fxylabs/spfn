@@ -1481,8 +1481,8 @@ segment. `appUrl` must be https (`http` only against a loopback host) — refuse
 client is created, with a thrown `Error`. A manifest request that does not answer 200
 throws a `SurfaceManifestError` carrying the `status`. Every failure the client foresaw — that
 refusal, an app the network could not reach (`No answer from the app at <appUrl> (<the
-network's reason>).`), an answer the network broke off (`The answer from the app at <appUrl>
-broke off (<the network's reason>).`), an answer that is not a manifest, a path parameter that
+network's reason>).`), an answer that could not be read — broken off, or encoded wrongly
+(`The answer from the app at <appUrl> could not be read (<the reason>).`), an answer that is not a manifest, a path parameter that
 does not fit — is a `SurfaceClientError` (`SurfaceManifestError` is one), its message
 terminal-safe, so a caller can print it as it is. A network failure keeps `fetch`'s rejection
 as its `cause`; it is one whose cause is an error other than a `TypeError` or undici's
