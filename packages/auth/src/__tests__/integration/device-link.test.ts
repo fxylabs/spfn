@@ -927,6 +927,26 @@ describe.skipIf(!dbAvailable)('Device link', () =>
                 expect(await keysOf(device.keyId)).toHaveLength(0);
             });
 
+            const denials = [
+                ['refused', deniedLink, 403, 'DeviceLinkDeniedError'],
+                ['denied by a wrong pick', mismatchedLink, 400, 'DeviceLinkWrongMatchError'],
+            ] as const;
+
+            for (const [label, arrange, pollStatus, pollCode] of denials)
+            {
+                it(`R17 ${label}: refused as already handled — the row stands, and the device is still told the denial`, async () =>
+                {
+                    const { issuer, link, device } = await arrange();
+                    const before = await readLink(link.linkId);
+
+                    await expectError(await cancel(link.linkId, issuer), 409, 'DeviceLinkAlreadyHandledError');
+
+                    expect(await readLink(link.linkId)).toEqual(before);
+                    await expectError(await poll(device.deviceCode), pollStatus, pollCode);
+                    expect(await keysOf(device.keyId)).toHaveLength(0);
+                });
+            }
+
             it('R17 consumed: refused as already handled — the collected key still signs', async () =>
             {
                 const issuer = await signIn();

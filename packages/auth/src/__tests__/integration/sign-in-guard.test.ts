@@ -1957,6 +1957,7 @@ describe.skipIf(!dbAvailable)('the sign-in guard (#361)', () =>
     // passes wherever `reach` is never set, and guards something only beside
     // the refusal it is the counterpart of.
     // | G-D | narrowed link, the account suspended after confirm | 403 AccountDisabledError | failed / accountDisabled, with `reach` |
+    // | G-K | narrowed link refused from 203.0.113.9, the issuer cancels, the same poll from 10.0.0.5 | 403, cancel 200, then 400 DeviceLinkExpiredError; no key, the link expired | the first refusal only |
     // ========================================================================
 
     /** The README's recipe, as printed: a terminal comes in only from inside the network the app runs in. */
@@ -2002,7 +2003,7 @@ describe.skipIf(!dbAvailable)('the sign-in guard (#361)', () =>
             outcomes.push(outcome);
         };
 
-        return { deviceCode, keyId: device.keyId, linkId, outcomes };
+        return { authorization, deviceCode, keyId: device.keyId, linkId, outcomes };
     }
 
     async function linkStatus(linkId: string)
@@ -2052,6 +2053,26 @@ describe.skipIf(!dbAvailable)('the sign-in guard (#361)', () =>
 
         expect(await keyRow(keyId)).toBeUndefined();
         expect(outcomes).toMatchObject([{ channel: 'device-link', result: 'failed', reason: 'accountDisabled', reach: 'opsTokens' }]);
+    });
+
+    it('row 22 G-K — a terminal refused from outside leaves its link approved; the issuer cancels it, and the same poll from inside registers nothing', async () =>
+    {
+        const { authorization, deviceCode, keyId, linkId, outcomes } = await confirmedLink('terminal-cancel@test.com', { reach: 'opsTokens' });
+
+        const refused = await post('/_auth/device/link/poll', { deviceCode }, { forwardedFor: '203.0.113.9' });
+        expect(refused.status).toBe(403);
+        expect(await refused.json()).toMatchObject({ details: { code: 'TERMINAL_OUTSIDE_NETWORK' } });
+        expect(await linkStatus(linkId)).toBe('approved');
+
+        expect((await post('/_auth/device/link/cancel', { linkId }, { authorization })).status).toBe(200);
+
+        const retried = await post('/_auth/device/link/poll', { deviceCode }, { forwardedFor: '10.0.0.5' });
+        expect(retried.status).toBe(400);
+        expect((await retried.json()).error.code).toBe('DeviceLinkExpiredError');
+        expect(await keyRow(keyId)).toBeUndefined();
+        expect(await linkStatus(linkId)).toBe('expired');
+        expect(outcomes).toMatchObject([{ channel: 'device-link', result: 'failed', reason: 'refused', reach: 'opsTokens', ip: '203.0.113.9' }]);
+        expect(outcomes).toHaveLength(1);
     });
 });
 
