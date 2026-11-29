@@ -8,11 +8,14 @@
  * is what the mapping here has to survive.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { PasskeyProofRequiredError } from '@spfn/auth/errors';
 
 import {
+    completeMfaWithCode,
+    completeMfaWithPasskey,
+    completeMfaWithRecoveryCode,
     enrollPasskey,
     enrollPasskeyRetryOf,
     isConditionalMediationAvailable,
@@ -695,6 +698,28 @@ describe('browser passkey helpers', () =>
 
             expect(await stepUpWithPasskey(api)).toMatchObject({ ok: false, reason: 'no-credential' });
             expect(api.mfaStepUp.call).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('second-factor step-up (#551)', () =>
+    {
+        /** The fields of `mfa/verify`'s answer an app reads, as far as `T` declares them. */
+        type ReadFields<T> = Pick<T, Extract<keyof T, 'keyId' | 'passwordChangeRequired' | 'secondFactorEnrolmentRequired'>>;
+
+        interface Answered
+        {
+            keyId: string;
+            passwordChangeRequired?: boolean;
+            secondFactorEnrolmentRequired?: boolean;
+        }
+
+        it('M1: the three helpers resolve to what mfa/verify answers, passwordChangeRequired included (checked by tsc)', () =>
+        {
+            type Passkey = Extract<Awaited<ReturnType<typeof completeMfaWithPasskey>>, { ok: true }>;
+
+            expectTypeOf<ReadFields<Awaited<ReturnType<typeof completeMfaWithCode>>>>().toEqualTypeOf<Answered>();
+            expectTypeOf<ReadFields<Awaited<ReturnType<typeof completeMfaWithRecoveryCode>>>>().toEqualTypeOf<Answered>();
+            expectTypeOf<ReadFields<Passkey>>().toEqualTypeOf<Answered>();
         });
     });
 });

@@ -2230,6 +2230,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **@spfn/auth: the second step's answer is typed as what the route answers (#551).**
+  `CompleteMfaValue`, what `completeMfaWithCode`, `completeMfaWithRecoveryCode` and
+  `completeMfaWithPasskey` resolve to, was written by hand as `{ userId?, keyId }` beside the
+  route, and each helper cast `mfa/verify`'s answer down to it — so
+  `(await completeMfaWithCode(…)).passwordChangeRequired` did not compile, though the route
+  answers it and the Next.js proxy passes it through. The type is now derived from the route's
+  answer as the typed client declares it: every field `mfa/verify` answers
+  (`passwordChangeRequired`, `secondFactorEnrolmentRequired`, the rest of the sign-in's fields,
+  `challengeHash`), all optional, plus the required `keyId`; the casts are gone. Fields are only
+  added, and nothing reaches the client bundle at run time. The README's blocks for the second
+  factor, the device link and the sign-in migration notes were compiled once against
+  `examples/03-auth`, and five are corrected: the client-helper and both migration sign-ins check
+  `result.challenge` beside `mfaRequired` (one type, not a union, so the discriminant narrows
+  nothing), and the migration sign-ins carry it to the confirm page as `?challenge=`, which
+  `useMfaConfirm` reads — the bare `router.push('/auth/mfa')` lost it; the issuer's
+  `issueDeviceLink.call({})` sends `{ body: {} }`; the new device's poll loop reads
+  `intervalMillis` before its timer's closure, which an untyped `let` cannot be read inside.
 - **@spfn/core: an event subscriber that throws synchronously is contained like one that rejects
   (#537).** `emit` called each subscriber inside the array it handed to `Promise.allSettled`, so an
   ordinary function that threw escaped before any result existed: the subscribers after it were

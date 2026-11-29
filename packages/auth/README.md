@@ -1971,9 +1971,9 @@ than into the app:
 ```typescript
 const result = await authApi.login.call({ body: { email, password } });
 
-if (result.mfaRequired)
+if (result.mfaRequired && result.challenge)
 {
-    router.push('/auth/mfa');
+    router.push(`/auth/mfa?${new URLSearchParams({ challenge: result.challenge.secret })}`);
 
     return;
 }
@@ -2020,20 +2020,21 @@ So `LoginResult` carries one new required field, `mfaRequired`, and every field 
 carried before is now optional. It is still **one** type rather than a union:
 `authApi.login` infers its result from that declaration, and a union would make
 every `result.userId` in your app a compile error with no way to narrow it that
-was available in 0.12.x. Narrow on the discriminant:
+was available in 0.12.x. Check the discriminant — being one type, it narrows no other field, so
+`challenge` is checked beside it:
 
 ```typescript
 const result = await authApi.login.call({ body: { email, password } });
 
-if (result.mfaRequired)
+if (result.mfaRequired && result.challenge)
 {
-    // No session yet. result.challenge is { secret, expiresAtMillis }.
-    router.push('/auth/mfa');
+    // No session yet. The confirm page reads ?challenge= (useMfaConfirm), so carry it there.
+    router.push(`/auth/mfa?${new URLSearchParams({ challenge: result.challenge.secret })}`);
 
     return;
 }
 
-console.log(result.userId); // string, from here on
+console.log(result.userId); // still string | undefined in the type; set on every sign-in that started a session
 ```
 
 The same reshape applies to `authApi.oauthNative` (`OauthNativeResult`), to
@@ -3645,7 +3646,7 @@ login.
 // 403 STEP_UP_REQUIRED here (or at confirm) → stepUpWithPasskey(authApi) or mfa/step-up, then again.
 // A bound account's `passkeyResponse` was not spent by the refusal: send it again, or a new one on
 // 403 PASSKEY_PROOF_REQUIRED (its challenge ran out, or the step-up's passkey moved its counter).
-const { linkId, userCode, expiresAtMillis } = await authApi.issueDeviceLink.call({});
+const { linkId, userCode, expiresAtMillis } = await authApi.issueDeviceLink.call({ body: {} });
 
 // Show `userCode` (XXXX-XXXX) as text and in a QR code, then wait for a device to use it.
 let link;
@@ -3683,7 +3684,9 @@ do
 
     if (answer.status === 'pending' && answer.intervalMillis > 0)
     {
-        await new Promise(resolve => setTimeout(resolve, answer.intervalMillis));
+        const { intervalMillis } = answer;
+
+        await new Promise(resolve => setTimeout(resolve, intervalMillis));
     }
 }
 while (answer.status === 'pending');
@@ -4982,7 +4985,7 @@ import { completeMfaWithCode, completeMfaWithPasskey } from '@spfn/auth/client';
 
 const result = await authApi.login.call({ body: { email, password } });
 
-if (result.mfaRequired)
+if (result.mfaRequired && result.challenge)
 {
     // Keep result.challenge.secret and send the person to your confirm screen.
     await completeMfaWithCode(authApi, result.challenge.secret, code);
