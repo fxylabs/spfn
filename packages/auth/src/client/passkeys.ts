@@ -608,17 +608,22 @@ export async function provePasskey(
 // Second-factor step-up on a new device (#95)
 // ============================================================================
 
+/** What `POST /_auth/mfa/verify` answers, as the typed client declares it. */
+type MfaVerifyAnswer = Awaited<ReturnType<AuthApi['mfaVerify']['call']>>;
+
 /**
- * What a completed step-up answers with — the sign-in the 202 was standing in for.
+ * What a completed step-up answers with — the sign-in the 202 was standing in for,
+ * exactly as `mfa/verify` answered it: `userId`, `passwordChangeRequired`,
+ * `secondFactorEnrolmentRequired` and the rest of the sign-in's fields, plus the
+ * `keyId` and `challengeHash` the Next.js proxy matches against its pending cookie.
  *
- * Deliberately loose about the login fields. Through the Next.js proxy the
- * session is already sealed by the time this resolves and the app reads it from
- * the session cookie; a native client reads `userId` off the body. `keyId` and
- * `challengeHash` are the proxy's business and are not repeated here.
+ * Derived from the route's own answer, so the two cannot drift apart. Every field
+ * but `keyId` is optional, as before: a `{ keyId }` an app built for its own tests
+ * stays valid. Through the Next.js proxy the session is already sealed by the time
+ * this resolves; a native client reads `userId` off the body.
  */
-export interface CompleteMfaValue
+export interface CompleteMfaValue extends Partial<Omit<MfaVerifyAnswer, 'keyId'>>
 {
-    userId?: string;
     keyId: string;
 }
 
@@ -645,7 +650,7 @@ export async function completeMfaWithCode(
     code: string,
 ): Promise<CompleteMfaValue>
 {
-    return await api.mfaVerify.call({ body: { challenge, code } }) as CompleteMfaValue;
+    return await api.mfaVerify.call({ body: { challenge, code } });
 }
 
 /**
@@ -660,7 +665,7 @@ export async function completeMfaWithRecoveryCode(
     recoveryCode: string,
 ): Promise<CompleteMfaValue>
 {
-    return await api.mfaVerify.call({ body: { challenge, recoveryCode } }) as CompleteMfaValue;
+    return await api.mfaVerify.call({ body: { challenge, recoveryCode } });
 }
 
 /**
@@ -699,7 +704,7 @@ export async function completeMfaWithPasskey(
         return { ok: false, reason: failureReason(error, 'no-credential'), error };
     }
 
-    const verified = await api.mfaVerify.call({ body: { challenge, response } }) as CompleteMfaValue;
+    const verified = await api.mfaVerify.call({ body: { challenge, response } });
 
     return { ok: true, ...verified };
 }
