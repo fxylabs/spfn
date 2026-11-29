@@ -23,15 +23,15 @@ interface SecurityPageProps
 export default async function SecurityPage({ searchParams }: SecurityPageProps)
 {
     const returnPath = returnPathOf((await searchParams).returnUrl, SELF);
-    const here = `${SELF}?${new URLSearchParams({ returnUrl: returnPath })}`;
-    const session = await protectPage(here, { resolvesRequirements: true });
+    // A visitor sent away comes back to where they were going, not to this page around it
+    const session = await protectPage(returnPath, { resolvesRequirements: true });
 
     return (
         <main style={{ maxWidth: 520, margin: '0 auto', padding: '5rem 1.5rem', fontFamily: 'ui-sans-serif, system-ui, sans-serif' }}>
             <h1 style={{ fontSize: '1.5rem', fontWeight: 600 }}>Security</h1>
             <section style={{ marginTop: '1.5rem', padding: '1.25rem', border: '1px solid #e5e5e5', borderRadius: 8 }}>
                 {session.passwordChangeRequired
-                    ? <PasswordStep returnPath={here} />
+                    ? <PasswordStep returnPath={`${SELF}?${new URLSearchParams({ returnUrl: returnPath })}`} />
                     : <SecondFactorStep returnPath={returnPath} mayWait={!session.secondFactorEnrolmentRequired} />}
             </section>
         </main>
