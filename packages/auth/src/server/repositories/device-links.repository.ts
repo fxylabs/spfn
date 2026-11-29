@@ -168,17 +168,21 @@ export class DeviceLinksRepository extends AccountStateRepository
     }
 
     /**
-     * The issuer closed the link before anyone was let in: `issued` or `redeemed`
-     * to `expired`.
+     * The issuer closed the link before its key was collected: `issued`,
+     * `redeemed` or `approved` to `expired`.
      *
-     * @returns the updated row, or null if it had moved past redeemed, or expired
+     * Naming `approved` is what orders a cancel against the poll collecting the
+     * same link: `consumeApproved` names it too, so of the two exactly one moves
+     * the row — the key is registered, or the cancel stands.
+     *
+     * @returns the updated row, or null if it was no longer in play, or expired
      */
     async cancel(link: LinkHandle): Promise<DeviceLink | null>
     {
         return this.transition(
             link.issuerUserId,
             { status: 'expired' },
-            and(eq(deviceLinks.id, link.id), inArray(deviceLinks.status, ['issued', 'redeemed']), notExpired()),
+            and(eq(deviceLinks.id, link.id), inArray(deviceLinks.status, LIVE_STATUSES), notExpired()),
         );
     }
 

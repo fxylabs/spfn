@@ -11,6 +11,7 @@
  * | --- | --- | --- | --- |
  * | issuer | issued | a device redeems | at once, redeemed with choices |
  * | issuer | approved | the device collects | at once, consumed |
+ * | issuer | approved | the issuer cancels | at once, DeviceLinkExpired |
  * | issuer | issued | the same key issues again | at once, DeviceLinkExpired |
  * | issuer | issued | nothing | after waitMillis, issued |
  * | issuer | issued | waitMillis above maxWaitMs | after maxWaitMs, issued |
@@ -270,6 +271,23 @@ describe.skipIf(!dbAvailable)('Device-link long polls', () =>
             const { body, elapsed } = await waiting;
 
             expect(body.status).toBe('consumed');
+            expect(elapsed).toBeLessThan(200 + WOKEN_WITHIN_MS);
+        });
+
+        it('a cancel of the approved link wakes it, and the link answers expired', async () =>
+        {
+            const { issuer, link, device } = await redeemedLink();
+            expect((await confirm(link.linkId, device.matchNumber, issuer)).status).toBe(200);
+
+            const waiting = timedStatus(link.linkId, issuer, LONG_WAIT_MS);
+            await sleep(200);
+            const cancelled = await post('/_auth/device/link/cancel', { linkId: link.linkId }, issuer.authorization);
+
+            const { response, body, elapsed } = await waiting;
+
+            expect(cancelled.status).toBe(200);
+            expect(response.status).toBe(400);
+            expect(body.error.code).toBe('DeviceLinkExpiredError');
             expect(elapsed).toBeLessThan(200 + WOKEN_WITHIN_MS);
         });
 

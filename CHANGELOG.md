@@ -26,8 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the same rule, so a query-only value there (`?from=oauth`, which used to send the browser to
   `/?from=oauth`) now takes its `/auth/mfa` fallback; a path with a query is kept. The README's device-link section
   gains "The terminal link page": the page's states, step-up before issuing with the passkey
-  proof only when asked, `frame-ancestors 'none'` and `no-store`, and that the page cannot take a
-  link back once its number was accepted. Not on the mobile contract.
+  proof only when asked, `frame-ancestors 'none'` and `no-store`, and what the page can still take
+  back once its number was accepted (#545). Not on the mobile contract.
 - **@spfn/auth: a device link may be narrowed to ops tokens by its issuer (#524).** A device let in
   by another device always got the whole account for 90 days: no door said what the new key was
   for, so a terminal that needed ops tokens held everything, and its link was confirmed by tapping
@@ -2240,6 +2240,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `async` subscriber that rejects. The job-queue senders an event hands its payload to are called
   the same way and logged as the job-queue error. Subscribers still all start in registration
   order without waiting for one another; a `cache.publish` that rejects still rejects `emit`.
+- **@spfn/auth: the issuer can cancel a device link that is approved and not yet collected
+  (#545).** Cancel and deny were written for the states before the decision, so a link the issuer
+  had confirmed — a terminal's typed number accepted — answered both with 409
+  `DeviceLinkAlreadyHandledError` until the new device's poll collected it, and the issuer who
+  noticed they had let in the wrong device could only wait for the TTL, issue a new link or sign
+  out. A terminal refused by `signIn.admit` leaves its link `approved` for that whole time.
+  `POST /_auth/device/link/cancel` now moves an `approved` link to `expired` as it moves an
+  `issued` or a `redeemed` one — the same caller checks, the same transaction under the account
+  lock, the same conditional update with `approved` among the states it names. Of a cancel and a
+  poll arriving together exactly one wins: the cancel's answer is 200 and the poll registers no
+  key (400 `DeviceLinkExpiredError`, as for any cancelled link), or the key is registered and the
+  cancel answers 409. An issuer's `status` held open on the approved link is released by the
+  cancel and answers expired. Unchanged: `deny` stays for a `redeemed` link (409 on an approved
+  one), and a consumed link stays 409 with its key untouched — that key ends by signing out. Not
+  BREAKING: a call that answered 409 now succeeds. Not on the mobile contract.
 - **spfn: the password sign-in's 202 stop names the way in (#549).** `spfn ops token` stopped an
   account with a second factor at the 202 saying only that the command cannot complete the second
   step; the way forward, the app's terminal page, was in the README alone. The stop now adds, on a

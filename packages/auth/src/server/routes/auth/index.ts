@@ -812,7 +812,7 @@ export const denyDeviceLink = route.post('/_auth/device/link/deny')
         return await denyDeviceLinkService({ linkId: body.linkId, issuer: issuerOf(c) });
     });
 
-/** POST /_auth/device/link/cancel - Close the link before anyone is let in */
+/** POST /_auth/device/link/cancel - Close the link before its key is collected */
 export const cancelDeviceLink = route.post('/_auth/device/link/cancel')
     .input({
         body: Type.Object({
