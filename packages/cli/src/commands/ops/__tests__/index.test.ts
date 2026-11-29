@@ -268,6 +268,15 @@ describe('spfn ops — a failure in words', () =>
         expectWords(await ran('list'), `No answer from the app at ${APP} (ECONN?REFUSED).`);
     });
 
+    it('P1c — reasons the errors repeat are named once, each cleaned', async () =>
+    {
+        const timedOut = () => Object.assign(new Error('connect ETIMEDOUT \u001b[2J'), { code: 'ETIMEDOUT' });
+        const both = Object.assign(new AggregateError([timedOut(), timedOut()]), { code: 'ETIMEDOUT' });
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed', { cause: both }));
+
+        expectWords(await ran('list'), `No answer from the app at ${APP} (connect ETIMEDOUT ?[2J).`);
+    });
+
     it('P2 — a URL fetch could not parse is no failure of the network: it still reaches the last resort', async () =>
     {
         // Nothing was sent. Node's `Invalid URL` carries a code too; it is a TypeError, the class of a value refused.
@@ -296,13 +305,18 @@ describe('spfn ops — a failure in words', () =>
             `The answer from the app at ${APP} broke off (other side closed).`);
     });
 
-    it('C1 — the app URL in the line is cleaned like the reason', async () =>
+    it.each([
+        ['no answer', () => Promise.reject(unreachable('connect ECONNREFUSED 127.0.0.1:8790')),
+            'No answer from the app at http://localhost:8790/?[2Jx (connect ECONNREFUSED 127.0.0.1:8790).'],
+        ['an answer broken off', async () => brokenOff(),
+            'The answer from the app at http://localhost:8790/?[2Jx broke off (other side closed).'],
+    ])('C1 — %s: the app URL in the line is cleaned like the reason', async (_kind, fetched, line) =>
     {
-        vi.spyOn(globalThis, 'fetch').mockRejectedValue(unreachable('connect ECONNREFUSED 127.0.0.1:8790'));
+        vi.spyOn(globalThis, 'fetch').mockImplementation(fetched);
 
         const result = await ranAt('http://localhost:8790/\u001b[2Jx', 'list');
 
-        expectWords(result, 'No answer from the app at http://localhost:8790/?[2Jx (connect ECONNREFUSED 127.0.0.1:8790).');
+        expectWords(result, line);
         expect(result.output).not.toContain('\u001b');
     });
 });

@@ -103,7 +103,7 @@ describe('resolveAppUrl', () =>
         expect(() => resolveAppUrl({})).toThrow(Exited);
     });
 
-    it.each(['https://u:s3cret@app.example/api', 'https://s3cret@app.example/api'])(
+    it.each(['https://u:s3cret@app.example/api', 'https://s3cret@app.example/api', 'https://:s3cret@app.example/api'])(
         'U1 — refuses an app URL carrying a user name or password, printing it without them (%s)',
         (url) =>
         {
@@ -150,11 +150,24 @@ describe('resolveToken', () =>
         expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toMatch(/Could not read the keychain/);
     });
 
-    it('T1 — a token from an env file loses the \\r that came with it', async () =>
-    {
-        vi.stubEnv('SPFN_OPS_TOKEN', 'spfn_ops_env\r');
+    it.each([
+        ['--token', () => ({ token: ' spfn_ops_x\n' })],
+        ['SPFN_OPS_TOKEN', () =>
+        {
+            vi.stubEnv('SPFN_OPS_TOKEN', 'spfn_ops_x\r');
 
-        await expect(resolveToken({}, 'https://api.example.com')).resolves.toBe('spfn_ops_env');
+            return {};
+        }],
+        ['the keychain', () =>
+        {
+            keychain.keychainSupported.mockReturnValue(true);
+            keychain.loadOpsToken.mockResolvedValue('spfn_ops_x\r\n');
+
+            return {};
+        }],
+    ])('T1 — a token from %s loses the whitespace around it, the \\r an env file leaves', async (_from, named) =>
+    {
+        await expect(resolveToken(named(), 'https://api.example.com')).resolves.toBe('spfn_ops_x');
     });
 
     it.each([
