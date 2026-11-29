@@ -147,6 +147,14 @@ describe('spfn ops — a failure in words', () =>
         return await ranAt(APP, ...argv);
     }
 
+    /** An answer whose body breaks off: what `text()` rejects with when the socket closes mid-answer. */
+    function brokenOff(): Response
+    {
+        const closed = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' });
+
+        return { status: 200, text: async () => Promise.reject(new TypeError('terminated', { cause: closed })) } as Response;
+    }
+
     function expectWords({ code, output }: { code: number | undefined; output: string }, line: string): void
     {
         expect(output).toContain(`❌ ${line}`);
@@ -238,5 +246,63 @@ describe('spfn ops — a failure in words', () =>
         expect((await ranAt(`${APP}/api`, 'list')).code).toBeUndefined();
 
         expect(fetched.mock.calls.map(([url]) => url)).toEqual([`${APP}/api/_ops/_manifest`, `${APP}/api/_ops/_manifest`]);
+    });
+
+    it('P1 — localhost on two addresses, both refused: the line names a reason, not ()', async () =>
+    {
+        const both = Object.assign(new AggregateError([
+            Object.assign(new Error('connect ECONNREFUSED ::1:8790'), { code: 'ECONNREFUSED' }),
+            Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8790'), { code: 'ECONNREFUSED' }),
+        ]), { code: 'ECONNREFUSED' });
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed', { cause: both }));
+
+        expectWords(await ranAt('http://localhost:8790', 'list'), 'No answer from the app at http://localhost:8790 '
+            + '(connect ECONNREFUSED ::1:8790; connect ECONNREFUSED 127.0.0.1:8790).');
+    });
+
+    it('P1b — a cause with neither a message nor errors: the line names its code', async () =>
+    {
+        const coded = Object.assign(new Error(''), { code: 'ECONN\u001bREFUSED' });
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('fetch failed', { cause: coded }));
+
+        expectWords(await ran('list'), `No answer from the app at ${APP} (ECONN?REFUSED).`);
+    });
+
+    it('P2 — a URL fetch could not parse is no failure of the network: it still reaches the last resort', async () =>
+    {
+        // Nothing was sent. Node's `Invalid URL` carries a code too; it is a TypeError, the class of a value refused.
+        const invalid = Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL' });
+        const unsent = new TypeError('Failed to parse URL from https://api.example.com /_ops/_manifest', { cause: invalid });
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(unsent);
+
+        await expect(ran('list')).rejects.toBe(unsent);
+        expect(process.exit).not.toHaveBeenCalled();
+    });
+
+    it('B1 — list, the manifest answer breaks off: the app URL and the reason', async () =>
+    {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(brokenOff());
+
+        expectWords(await ran('list'), `The answer from the app at ${APP} broke off (other side closed).`);
+    });
+
+    it('B2 — call, the invocation\'s answer breaks off: the app URL and the reason', async () =>
+    {
+        vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(answer(200, JSON.stringify(MANIFEST)))
+            .mockResolvedValueOnce(brokenOff());
+
+        expectWords(await ran('call', 'forgetKey', '--param', 'key=k1', '--yes'),
+            `The answer from the app at ${APP} broke off (other side closed).`);
+    });
+
+    it('C1 — the app URL in the line is cleaned like the reason', async () =>
+    {
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(unreachable('connect ECONNREFUSED 127.0.0.1:8790'));
+
+        const result = await ranAt('http://localhost:8790/\u001b[2Jx', 'list');
+
+        expectWords(result, 'No answer from the app at http://localhost:8790/?[2Jx (connect ECONNREFUSED 127.0.0.1:8790).');
+        expect(result.output).not.toContain('\u001b');
     });
 });
