@@ -2230,6 +2230,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **spfn: the password sign-in's 202 stop names the way in (#549).** `spfn ops token` stopped an
+  account with a second factor at the 202 saying only that the command cannot complete the second
+  step; the way forward, the app's terminal page, was in the README alone. The stop now adds, on a
+  second line, that whoever runs the app can let a terminal in through its own page, on an
+  `@spfn/auth` that reads `SPFN_AUTH_TERMINAL_LINK_PATH`, by setting it and deploying the page.
+  The sentence is the same whatever sent the CLI to the password (a server without the terminal
+  read, the `deviceLink` channel off, `offered: false`). Nothing else in the password path moves.
 - **spfn: `spfn ops token` reads the sign-in's answer instead of taking any 2xx for a session
   (#525).** `issue`, `list` and `revoke` posted the password to `/_auth/login` and treated every
   answer that was not an error as signed in. An account with a second factor is answered 202

@@ -111,6 +111,7 @@ describe('spfn ops token issue, signed in with a password', () =>
         expect(exitCode).toBe(1);
         expect(trace).toEqual(['GET /_auth/device/link/terminal', 'POST /_auth/login', 'exit']);
         expect(printedErrors()).toMatch(/second step/);
+        expect(printedErrors()).toMatch(/Whoever runs the app can let a terminal in .*SPFN_AUTH_TERMINAL_LINK_PATH.*deploy the page/);
     });
 
     it.each([
