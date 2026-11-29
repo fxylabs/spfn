@@ -3133,6 +3133,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- **@spfn/auth: the confirm and renewal pages' blocks corrected, and eight facts the example's pages
+  needed (#551).** The example's pages were written from the auth README (#565), and its reviewer
+  and a browser walk-through found blocks that were wrong. The `/auth/mfa` block redirected
+  whenever `getSession()` unsealed the cookie; a browser whose key was ended elsewhere keeps that
+  cookie through a sign-in that answers 202, so it was sent to the protected page, then to sign in,
+  then back, and never saw the form. The block now decides by its URL: a `?challenge=` shows the
+  form, and without one the visitor goes to the return path, whose page makes the live check. The
+  renewal block now catches `SessionRenewalRefusedError` (sign in, with the return path) and words
+  each `renewSession` result, `busy` among them, which is not a passkey that failed to confirm. The
+  TOTP block no longer renders an undefined `<QrCode>`: it shows the secret and an `otpauth:`
+  link, and leaves the QR code to the app. The blocks of #563 now pass the repository's lint. The
+  README also names the six classes that end a session on the terminal link page and
+  `SessionRenewalRequiredError`, which keeps it; `SecondFactorLockedError.retryAfter`, in seconds;
+  what `isSafeReturnPath` accepts (a query string included) and refuses; that a `consumed` status
+  keeps `fingerprintPrefix` and `keyLifetimeMillis`; and what a reload does to the terminal link
+  page. `@spfn/core`'s Next.js README says the RPC proxy's POST body is the whole input,
+  `{ "body": … }`. No package behaviour changes.
 - **@spfn/auth: the terminal link page as states and controls, and a page that protects itself
   (#551).** Someone writing an app's pages from the auth README had to open the source for the
   terminal link page's controls and the moment it issues, for TOTP enrolment and step-up from a
