@@ -2259,7 +2259,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Three ordinary mistakes no longer reach `fetch`. Whitespace around `--app` / `SPFN_OPS_APP` is
   removed before the URL is checked, for every `spfn ops` command, `spfn ops token` included —
   `new URL()` ignored it, and the path was joined after it; nothing else about the URL is rewritten.
-  An app URL carrying a user name or a password is refused, printed
+  A `--app` empty once trimmed is a flag not given, as `--token` is: `SPFN_OPS_APP` is read, where
+  it stopped with "No app URL". An app URL carrying a user name or a password is refused, printed
   without them. The ops token — from `--token`, `SPFN_OPS_TOKEN` or the keychain — loses the
   whitespace around it (the `\r` an env file leaves) and is refused, naming where it came from, if
   it still holds a character an HTTP header cannot carry: a control character other than tab, DEL,

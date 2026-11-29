@@ -71,11 +71,12 @@ function assertTransportSafe(parsed: URL, appUrl: string): void
  * removed before the check: `new URL()` ignores it, but each request's path is
  * joined onto the string itself, so a URL checked with it would be sent with
  * the space in its middle. Nothing else is rewritten; a base path, a trailing
- * slash and the host's case are kept as given.
+ * slash and the host's case are kept as given. A `--app` that is empty once
+ * trimmed is a flag not given, as for `--token`: `SPFN_OPS_APP` is read.
  */
 export function resolveAppUrl(options: OpsTargetOptions): string
 {
-    const appUrl = (options.app ?? process.env.SPFN_OPS_APP)?.trim();
+    const appUrl = options.app?.trim() || process.env.SPFN_OPS_APP?.trim();
 
     if (!appUrl)
     {

@@ -117,6 +117,12 @@ describe('resolveAppUrl', () =>
         expect(printed()).toContain('❌ Invalid app URL: https://app example/a@b');
     });
 
+    it('E1 — --app empty once trimmed is a flag not given: SPFN_OPS_APP is used', () =>
+    {
+        vi.stubEnv('SPFN_OPS_APP', 'https://api.example.com');
+        expect(resolveAppUrl({ app: ' \t ' })).toBe('https://api.example.com');
+    });
+
     it('refuses when no app was named at all', () =>
     {
         expect(() => resolveAppUrl({})).toThrow(Exited);
@@ -187,6 +193,12 @@ describe('resolveToken', () =>
     ])('T1 — a token from %s loses the whitespace around it, the \\r an env file leaves', async (_from, named) =>
     {
         await expect(resolveToken(named(), 'https://api.example.com')).resolves.toBe('spfn_ops_x');
+    });
+
+    it('E2 — --token empty once trimmed is a flag not given: SPFN_OPS_TOKEN is used', async () =>
+    {
+        vi.stubEnv('SPFN_OPS_TOKEN', 'spfn_ops_env');
+        await expect(resolveToken({ token: ' \t ' }, 'https://api.example.com')).resolves.toBe('spfn_ops_env');
     });
 
     it.each([

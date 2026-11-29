@@ -1334,7 +1334,8 @@ the key a terminal page let in.
 network to listen on. A URL with a base path (`https://example.com/api`) is kept whole:
 both the ops calls and the administrator sign-in go through it. Whitespace around the URL —
 a trailing space or `\r` an env file supplies — is removed before it is checked; nothing else
-about it is rewritten. A URL carrying a user name or a password is refused, and printed
+about it is rewritten. A `--app` or `--token` that is empty once trimmed is a flag not given:
+the next source is read. A URL carrying a user name or a password is refused, and printed
 without them; so is one that does not parse, without what stands before an `@` in its
 authority.
 
