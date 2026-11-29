@@ -38,6 +38,8 @@ interface TerminalLinkViewProps
     maxKeyLifetimeMillis: number;
     problem: { text: string; retry?: () => Promise<void> } | null;
     proofAsked: boolean;
+    /** A press of Let a terminal in, Let it in or Confirm with your passkey is waiting on its answer. */
+    pressed: boolean;
     controls: Controls;
 }
 
@@ -59,15 +61,15 @@ export function isSessionRefusal(error: unknown): boolean
 }
 
 /** Each state, its words and its controls, as the README's table of the terminal link page lays them out. */
-export function TerminalLinkView({ view, bound, maxKeyLifetimeMillis, problem, proofAsked, controls }: TerminalLinkViewProps)
+export function TerminalLinkView({ view, bound, maxKeyLifetimeMillis, problem, proofAsked, pressed, controls }: TerminalLinkViewProps)
 {
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <StateView view={view} bound={bound} maxKeyLifetimeMillis={maxKeyLifetimeMillis} controls={controls} />
+            <StateView view={view} bound={bound} maxKeyLifetimeMillis={maxKeyLifetimeMillis} pressed={pressed} controls={controls} />
             {proofAsked && (
                 <p style={{ margin: 0 }}>
                     Your account is bound to a passkey: confirm with it to let a terminal in.{' '}
-                    <button onClick={controls.proveAndIssue}>Confirm with your passkey</button>
+                    <button disabled={pressed} onClick={controls.proveAndIssue}>Confirm with your passkey</button>
                 </p>
             )}
             {problem && (
@@ -79,7 +81,7 @@ export function TerminalLinkView({ view, bound, maxKeyLifetimeMillis, problem, p
     );
 }
 
-function StateView({ view, bound, maxKeyLifetimeMillis, controls }: Omit<TerminalLinkViewProps, 'problem' | 'proofAsked'>)
+function StateView({ view, bound, maxKeyLifetimeMillis, pressed, controls }: Omit<TerminalLinkViewProps, 'problem' | 'proofAsked'>)
 {
     switch (view.state)
     {
@@ -92,7 +94,7 @@ function StateView({ view, bound, maxKeyLifetimeMillis, controls }: Omit<Termina
                             ? <>Let a terminal — the <code>spfn</code> CLI — in to list and revoke ops tokens as you, for at most {durationOf(maxKeyLifetimeMillis)}. It cannot issue them: issue tokens from a browser that holds your passkey.</>
                             : <>Let a terminal — the <code>spfn</code> CLI — in to issue, list and revoke ops tokens as you, for at most {durationOf(maxKeyLifetimeMillis)}.</>}
                     </p>
-                    <LetInButton onClick={controls.issue} />
+                    <LetInButton disabled={pressed} onClick={controls.issue} />
                 </>
             );
         case 'issued':
@@ -105,7 +107,7 @@ function StateView({ view, bound, maxKeyLifetimeMillis, controls }: Omit<Termina
                 </>
             );
         case 'redeemed':
-            return <RedeemedView linkId={view.linkId} link={view.link} controls={controls} />;
+            return <RedeemedView linkId={view.linkId} link={view.link} pressed={pressed} controls={controls} />;
         case 'approved':
             return (
                 <>
@@ -124,13 +126,13 @@ function StateView({ view, bound, maxKeyLifetimeMillis, controls }: Omit<Termina
                         {bound && ' It cannot issue them: issue tokens from a browser that holds your passkey.'}
                     </p>
                     <SignTerminalOut fingerprintPrefix={view.link.fingerprintPrefix} />
-                    <LetInButton onClick={controls.issue} />
+                    <LetInButton disabled={pressed} onClick={controls.issue} />
                 </>
             );
     }
 }
 
-function RedeemedView({ linkId, link, controls }: { linkId: string; link: LinkView; controls: Controls })
+function RedeemedView({ linkId, link, pressed, controls }: { linkId: string; link: LinkView; pressed: boolean; controls: Controls })
 {
     return (
         <form action={(form) => controls.confirm(linkId, Number(form.get('choice')))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -145,16 +147,16 @@ function RedeemedView({ linkId, link, controls }: { linkId: string; link: LinkVi
                 <input name="choice" inputMode="numeric" pattern="[0-9]{2}" maxLength={2} autoComplete="off" required style={{ width: '4rem', fontSize: '1.5rem', padding: '0.25rem 0.5rem' }} />
             </label>
             <div style={{ display: 'flex', gap: '0.75rem' }}>
-                <button style={{ fontWeight: 600 }}>Let it in</button>
+                <button disabled={pressed} style={{ fontWeight: 600 }}>Let it in</button>
                 <button type="button" onClick={() => controls.deny(linkId)}>Refuse</button>
             </div>
         </form>
     );
 }
 
-function LetInButton({ onClick }: { onClick: () => Promise<void> })
+function LetInButton({ disabled, onClick }: { disabled: boolean; onClick: () => Promise<void> })
 {
-    return <button onClick={onClick} style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Let a terminal in</button>;
+    return <button disabled={disabled} onClick={onClick} style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Let a terminal in</button>;
 }
 
 /**

@@ -10,6 +10,7 @@ import {
     SecondFactorLockedError,
     StepUpRequiredError,
 } from '@spfn/auth/errors';
+import { usePress } from '@/lib/use-press';
 
 type Retry = () => Promise<void>;
 
@@ -25,6 +26,7 @@ export function TotpEnrolment({ returnPath }: { returnPath: string })
     const [alreadyOn, setAlreadyOn] = useState(false);
     const [stepUpFor, setStepUpFor] = useState<Retry | null>(null);
     const [problem, setProblem] = useState<string | null>(null);
+    const [pressed, press] = usePress();
 
     function refused(error: unknown, retry: Retry)
     {
@@ -105,13 +107,13 @@ export function TotpEnrolment({ returnPath }: { returnPath: string })
         return (
             <>
                 {problem && <p style={{ color: '#dc2626' }}>{problem}</p>}
-                <button onClick={start} style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Set up an authenticator app</button>
+                <button disabled={pressed} onClick={() => press(start)} style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Set up an authenticator app</button>
             </>
         );
     }
 
     return (
-        <form action={(form) => confirm(String(form.get('code')))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        <form action={(form) => press(() => confirm(String(form.get('code'))))} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             {/* No QR code library: the otpauth: link opens an authenticator app on this device, and the key is typed elsewhere */}
             <p style={{ margin: 0 }}><a href={pending.otpauthUri}>Open in an authenticator app</a></p>
             <p style={{ margin: 0 }}>Or type this key: <code style={{ wordBreak: 'break-all' }}>{pending.secret}</code></p>
@@ -120,7 +122,7 @@ export function TotpEnrolment({ returnPath }: { returnPath: string })
                 <input name="code" inputMode="numeric" autoComplete="one-time-code" style={{ padding: '0.5rem 0.75rem' }} />
             </label>
             {problem && <p style={{ margin: 0, color: '#dc2626' }}>{problem}</p>}
-            <button style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Turn it on</button>
+            <button disabled={pressed} style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Turn it on</button>
         </form>
     );
 }

@@ -13,6 +13,7 @@ import {
     StepUpRequiredError,
 } from '@spfn/auth/errors';
 import { StepUpPrompt } from '@/app/components/step-up-prompt';
+import { usePress } from '@/lib/use-press';
 import { isSessionRefusal, type LinkView, type View, TerminalLinkView } from './terminal-link-view';
 
 /** How long one status read may wait on the server for the link to move. */
@@ -50,6 +51,7 @@ export function TerminalLink({ maxKeyLifetimeMillis, bound: boundAtLoad }: Termi
     const [stepUpFor, setStepUpFor] = useState<Retry | null>(null);
     const [proofAsked, setProofAsked] = useState(false);
     const [problem, setProblem] = useState<{ text: string; retry?: Retry } | null>(null);
+    const [pressed, press] = usePress();
     // Each long poll is numbered; an answer that is no longer the latest is dropped
     const poll = useRef(0);
 
@@ -266,7 +268,14 @@ export function TerminalLink({ maxKeyLifetimeMillis, bound: boundAtLoad }: Termi
             maxKeyLifetimeMillis={maxKeyLifetimeMillis}
             problem={problem}
             proofAsked={proofAsked}
-            controls={{ issue: () => issue(), proveAndIssue, confirm, deny, cancel }}
+            pressed={pressed}
+            controls={{
+                issue: () => press(() => issue()),
+                proveAndIssue: () => press(proveAndIssue),
+                confirm: (linkId, choice) => press(() => confirm(linkId, choice)),
+                deny,
+                cancel,
+            }}
         />
     );
 }
