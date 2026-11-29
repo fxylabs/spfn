@@ -43,7 +43,13 @@ beforeEach(() =>
 afterEach(() =>
 {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
 });
+
+function printed(): string
+{
+    return vi.mocked(console.error).mock.calls.flat().join('\n');
+}
 
 describe('resolveAppUrl', () =>
 {
@@ -96,6 +102,17 @@ describe('resolveAppUrl', () =>
     {
         expect(() => resolveAppUrl({})).toThrow(Exited);
     });
+
+    it.each(['https://u:s3cret@app.example/api', 'https://s3cret@app.example/api'])(
+        'U1 — refuses an app URL carrying a user name or password, printing it without them (%s)',
+        (url) =>
+        {
+            // fetch would refuse it too, quoting the URL, password and all, under a stack trace.
+            expect(() => resolveAppUrl({ app: url })).toThrow(Exited);
+            expect(printed()).toContain('❌ The app URL carries a user name or password: https://app.example/api');
+            expect(printed()).not.toContain('s3cret');
+        },
+    );
 });
 
 describe('resolveToken', () =>
@@ -131,5 +148,35 @@ describe('resolveToken', () =>
         // an unhandled rejection the top-level handler dumps as a stack trace.
         await expect(resolveToken({}, 'https://api.example.com')).rejects.toThrow(Exited);
         expect(vi.mocked(console.error).mock.calls.flat().join('\n')).toMatch(/Could not read the keychain/);
+    });
+
+    it('T1 — a token from an env file loses the \\r that came with it', async () =>
+    {
+        vi.stubEnv('SPFN_OPS_TOKEN', 'spfn_ops_env\r');
+
+        await expect(resolveToken({}, 'https://api.example.com')).resolves.toBe('spfn_ops_env');
+    });
+
+    it.each([
+        ['--token', 'a newline', () => ({ token: 'spfn_ops_s3cret\ntail' })],
+        ['SPFN_OPS_TOKEN', 'a carriage return', () =>
+        {
+            vi.stubEnv('SPFN_OPS_TOKEN', 'spfn_ops_s3cret\rtail');
+
+            return {};
+        }],
+        ['the keychain item for api.example.com', 'a character past U+00FF', () =>
+        {
+            keychain.keychainSupported.mockReturnValue(true);
+            keychain.loadOpsToken.mockResolvedValue('spfn_ops_s3cret\u20actail');
+
+            return {};
+        }],
+    ])('T2 — a token from %s holding %s is refused, naming where it came from and not its value', async (from, _kind, named) =>
+    {
+        // fetch would refuse to build the request, quoting `Bearer <token>` under a stack trace.
+        await expect(resolveToken(named(), 'https://api.example.com')).rejects.toThrow(Exited);
+        expect(printed()).toContain(`❌ The ops token from ${from} holds a character an HTTP header cannot carry.`);
+        expect(printed()).not.toContain('s3cret');
     });
 });
