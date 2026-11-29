@@ -177,9 +177,11 @@ knowing:
 Email/password sign-in is one `authApi` call. The RPC interceptor from step ③
 does the heavy lifting on success — generates the signing key pair and saves the
 encrypted session cookie. Navigate with a full page load (not `router.push`) so
-Server Components re-read the fresh session (`src/app/components/login-form.tsx`).
-Where it navigates depends on the answer: a sign-in can need a second step, or a
-password change first, and the page the visitor came from rides along as the return path:
+Server Components re-read the fresh session. Where it navigates depends on the answer: a
+sign-in can need a second step, or a password change first, and the page the visitor came
+from rides along as the return path. The block below is `src/app/components/login-form.tsx`
+shortened — its doc comments, the inputs' labels and the inline styles are left out; the
+logic is the file's, line for line:
 
 ```tsx
 'use client';
@@ -249,10 +251,11 @@ must change before its session may do anything else, and `/account/security` is 
 example changes it. Copy that page from the example (`src/app/account/security`), or seed the
 tutorial's admin with the JSON form and `"passwordChangeRequired": false`.
 
-The page itself is a Server Component that reads the return path and hands it to the form
-(`src/app/login/page.tsx`). Next.js hands a repeated `?returnUrl=` over as an array, which is
-no return path; `returnPathOf` (next section) takes a string that `isSafeReturnPath` accepts,
-and the fallback otherwise:
+The page itself is a Server Component that reads the return path and hands it to the form.
+Next.js hands a repeated `?returnUrl=` over as an array, which is no return path; `returnPathOf`
+(next section) takes a string that `isSafeReturnPath` accepts, and the fallback otherwise.
+Shortened from `src/app/login/page.tsx`: the doc comment, the inline styles, the sections
+around the two sign-ins and the line above the social buttons are left out:
 
 ```tsx
 import { LoginForm } from '@/app/components/login-form';
@@ -293,7 +296,8 @@ them here, and round again.
 A page checks its visitor before it renders anything, and passes its own path along so the
 visitor comes back after signing in. A layout cannot do that: it is given no request path,
 and it is not rendered again when the visitor moves between the pages beneath it. The check
-every protected page shares is one small function (`src/lib/protect-page.ts`):
+every protected page shares is one small function. Shortened from `src/lib/protect-page.ts`:
+the doc comments are left out, and the one on `resolvesRequirements` cut to a line:
 
 ```ts
 import { redirect } from 'next/navigation';
@@ -341,8 +345,10 @@ readable cookie or one the backend refused; `'renewal-required'` a session bound
 whose key ran out. A backend that is down throws, so the app's error page renders and nobody
 is sent to sign in by an outage.
 
-The dashboard calls it first (`src/app/dashboard/page.tsx`); after it, protected API calls are
-safe:
+The dashboard calls it first; after it, protected API calls are safe. Shortened from
+`src/app/dashboard/page.tsx`: the doc comment is left out, the page's markup is cut to its one
+line about the visitor, and with it go the sign-out button, the connected accounts and the
+links to the admin area and the home page:
 
 ```tsx
 import { api } from '@/lib/api-client';
@@ -377,7 +383,9 @@ export const getMe = route.get('/me')
 
 ## 6. The admin area — a role the page checks itself
 
-Same check, then the role (`src/app/admin/page.tsx`):
+Same check, then the role. Shortened from `src/app/admin/page.tsx`: the doc comments are left
+out, each answer's markup is cut to its one line, and with it goes the link to the terminal
+page (`/admin/terminal`) and back to the dashboard:
 
 ```tsx
 import Link from 'next/link';
