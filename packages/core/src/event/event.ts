@@ -61,6 +61,21 @@ function logJobQueueError(queueName: string, error: unknown): void
 }
 
 /**
+ * Call a subscriber or a job-queue sender so that a synchronous throw becomes
+ * its own rejected promise, as an `async` function's failure already is. Called
+ * inside the array handed to `Promise.allSettled`, a plain function's throw
+ * would escape the `.map` that builds it: the callees after it would never
+ * start and the fan-out would reject instead of logging the failure.
+ */
+async function callContained<TArgs extends unknown[]>(
+    call: (...args: TArgs) => unknown,
+    ...args: TArgs
+): Promise<unknown>
+{
+    return call(...args);
+}
+
+/**
  * Create handler subscription manager
  */
 function createHandlerManager<TPayload>(name: string)
@@ -89,7 +104,7 @@ function createHandlerManager<TPayload>(name: string)
         trigger: async (payload: TPayload): Promise<void> =>
         {
             const results = await Promise.allSettled(
-                [...handlers].map((handler) => handler(payload)),
+                [...handlers].map((handler) => callContained(handler, payload)),
             );
 
             for (const result of results)
@@ -126,7 +141,7 @@ function createJobQueueManager(name: string)
 
             const entries = [...jobQueues.entries()];
             const results = await Promise.allSettled(
-                entries.map(([queueName, sender]) => sender(queueName, payload)),
+                entries.map(([queueName, sender]) => callContained(sender, queueName, payload)),
             );
 
             for (const [i, result] of results.entries())

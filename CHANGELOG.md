@@ -2230,6 +2230,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **@spfn/core: an event subscriber that throws synchronously is contained like one that rejects
+  (#537).** `emit` called each subscriber inside the array it handed to `Promise.allSettled`, so an
+  ordinary function that threw escaped before any result existed: the subscribers after it were
+  never called, no `Event handler error` line was written, and `emit` rejected — for `@spfn/auth`,
+  into the `afterCommit callback failed` line; on a cache-bound event, in the transport's delivery
+  callback. Each subscriber's call now turns a throw into its own rejected result: the others still
+  run, the failure is logged once as a handler error, and `emit` resolves, as it already did for an
+  `async` subscriber that rejects. The job-queue senders an event hands its payload to are called
+  the same way and logged as the job-queue error. Subscribers still all start in registration
+  order without waiting for one another; a `cache.publish` that rejects still rejects `emit`.
 - **spfn: the password sign-in's 202 stop names the way in (#549).** `spfn ops token` stopped an
   account with a second factor at the 202 saying only that the command cannot complete the second
   step; the way forward, the app's terminal page, was in the README alone. The stop now adds, on a
