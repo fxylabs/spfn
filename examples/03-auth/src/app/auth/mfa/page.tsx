@@ -1,13 +1,12 @@
 import { redirect } from 'next/navigation';
-import { getSession } from '@spfn/auth/nextjs/server';
-import { returnPathOf } from '@/lib/protect-page';
+import { protectPage, returnPathOf } from '@/lib/protect-page';
 import { MfaForm } from './mfa-form';
 
 export const dynamic = 'force-dynamic';
 
 interface MfaPageProps
 {
-    searchParams: Promise<{ returnUrl?: string | string[] }>;
+    searchParams: Promise<{ challenge?: string | string[]; returnUrl?: string | string[] }>;
 }
 
 /**
@@ -15,15 +14,24 @@ interface MfaPageProps
  * device it has not seen. The password sign-in sends the browser here with
  * `?challenge=` and `?returnUrl=`; both OAuth flows land here too, because this is
  * `SPFN_AUTH_MFA_CONFIRM_PATH`'s default and nothing has to be set.
+ *
+ * A challenge says a sign-in is under way, and the form is shown whatever cookie the
+ * browser still holds: `getSession()` is no live check, and a cookie whose key was
+ * ended elsewhere would send the visitor to the return path, from there to sign in,
+ * and back here, round again. Without a challenge there is nothing to confirm, and
+ * the live read decides: a signed-in visitor goes on to the return path, any other
+ * where the return path's own check would send them — to sign in, with that path.
  */
 export default async function MfaPage({ searchParams }: MfaPageProps)
 {
-    const { returnUrl } = await searchParams;
+    const { challenge, returnUrl } = await searchParams;
 
-    // Already signed in: nothing to confirm
-    if (await getSession())
+    if (!challenge)
     {
-        redirect(returnPathOf(returnUrl, '/'));
+        const returnPath = returnPathOf(returnUrl, '/');
+
+        await protectPage(returnPath);
+        redirect(returnPath);
     }
 
     return (
