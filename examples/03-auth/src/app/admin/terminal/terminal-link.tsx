@@ -13,7 +13,7 @@ import {
     StepUpRequiredError,
 } from '@spfn/auth/errors';
 import { StepUpPrompt } from '@/app/components/step-up-prompt';
-import { endsSession, type LinkView, type View, TerminalLinkView } from './terminal-link-view';
+import { isSessionRefusal, type LinkView, type View, TerminalLinkView } from './terminal-link-view';
 
 /** How long one status read may wait on the server for the link to move. */
 const LONG_POLL_MILLIS = 20_000;
@@ -94,9 +94,9 @@ export function TerminalLink({ maxKeyLifetimeMillis, bound: boundAtLoad }: Termi
     /** The refusals every call on a link may answer. False for anything else, which is no answer about the link. */
     function refusedOn(linkId: string, error: unknown): boolean
     {
-        if (endsSession(error))
+        if (isSessionRefusal(error))
         {
-            window.location.reload();   // the page's own check sends the visitor to sign in
+            window.location.reload();   // the page's own check sends the visitor to sign in, or to renew
         }
         else if (error instanceof DeviceLinkExpiredError)
         {
@@ -160,7 +160,7 @@ export function TerminalLink({ maxKeyLifetimeMillis, bound: boundAtLoad }: Termi
             setBound(true);   // binding was turned on since the page loaded
             setProofAsked(true);
         }
-        else if (endsSession(error))
+        else if (isSessionRefusal(error))
         {
             window.location.reload();
         }

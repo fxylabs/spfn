@@ -9,6 +9,7 @@ import {
     KeyExpiredError,
     KeyRevokedError,
     SessionContextChangedError,
+    SessionRenewalRequiredError,
 } from '@spfn/auth/errors';
 
 export type LinkView = Awaited<ReturnType<typeof authApi.getDeviceLinkStatus.call>>;
@@ -40,10 +41,16 @@ interface TerminalLinkViewProps
     controls: Controls;
 }
 
-/** A refusal on which the proxy has cleared the session cookies: the key-refused family. */
-export function endsSession(error: unknown): boolean
+/**
+ * A refusal about the session, not the link: the key-refused family, on which the proxy
+ * has cleared the session cookies, and a bound key that ran out, which the proxy answers
+ * `SessionRenewalRequiredError` with the cookies kept. Either way the page reloads, and
+ * its own check sends the visitor on — to sign in, or to renew.
+ */
+export function isSessionRefusal(error: unknown): boolean
 {
-    return error instanceof KeyRevokedError
+    return error instanceof SessionRenewalRequiredError
+        || error instanceof KeyRevokedError
         || error instanceof AccountNotFoundError
         || error instanceof AccountDisabledError
         || error instanceof AccountPendingDeletionError
