@@ -1474,9 +1474,13 @@ every check `spfn ops` makes: the manifest's shape, each command's path staying 
 `<namespace>/`, module and command metadata, and path parameters that would decode into a dot
 segment. `appUrl` must be https (`http` only against a loopback host) — refused when the
 client is created, with a thrown `Error`. A manifest request that does not answer 200
-throws a `SurfaceManifestError` carrying the `status`. The library prints nothing and does
-not load the CLI's terminal stack; `spfn ops` is this client on `/_ops` with its own
-printer.
+throws a `SurfaceManifestError` carrying the `status`. Every failure the client foresaw — that
+refusal, an app that cannot be reached (`No answer from the app at <appUrl> (<the network's
+reason>).`), an answer that is not a manifest, a path parameter that does not fit — is a
+`SurfaceClientError` (`SurfaceManifestError` is one), its message terminal-safe, so a caller
+can print it as it is; anything else the client throws is a bug. The library prints nothing
+and does not load the CLI's terminal stack; `spfn ops` is this client on `/_ops` with its own
+printer, which prints a `SurfaceClientError` as `❌ <message>`, exit 1.
 
 The `spfn` package has an `exports` map: `spfn` (the CLI's index), `spfn/surface`, and
 `spfn/package.json`. No other path inside the package is importable.

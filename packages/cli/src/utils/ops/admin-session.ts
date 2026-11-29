@@ -22,6 +22,7 @@
 
 import prompts from 'prompts';
 import chalk from 'chalk';
+import { abort } from './abort.js';
 import { loadAuthCrypto } from './auth-crypto.js';
 import { joinUrl } from './client.js';
 import { plain } from './plain.js';
@@ -330,12 +331,6 @@ export function clockTime(millis: number): string
     const at = new Date(millis);
 
     return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
-}
-
-export function abort(err: unknown): never
-{
-    console.error(chalk.red(`❌ ${err instanceof Error ? err.message : String(err)}`));
-    process.exit(1);
 }
 
 /**

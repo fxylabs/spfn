@@ -2237,6 +2237,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@spfn/auth` that reads `SPFN_AUTH_TERMINAL_LINK_PATH`, by setting it and deploying the page.
   The sentence is the same whatever sent the CLI to the password (a server without the terminal
   read, the `deviceLink` channel off, `offered: false`). Nothing else in the password path moves.
+- **spfn: `spfn ops modules`, `list` and `call` print a failure they have words for, not a stack
+  trace (#550).** A manifest refused (401/403, 404, any other status), an app that cannot be reached,
+  an answer that is not a manifest, the call's own request getting no answer, and a path parameter
+  that is missing, empty or a dot segment reached the binary's last resort, which printed
+  `Error: Error: The app refused the ops token …` with seven frames of install paths. They now print
+  `❌ <words>`, exit 1, the way `spfn ops token` prints its own. An app that cannot be reached reads
+  `No answer from the app at <appUrl> (<the network's reason>).` — `fetch failed` said nothing —
+  the reason with control characters replaced, as it can quote the server's certificate. The
+  surface client marks these failures with a new export, `SurfaceClientError` from `spfn/surface`
+  (`SurfaceManifestError` now extends it); an error of any other class is a bug in the CLI and keeps
+  its trace.
+
 - **spfn: `spfn ops token` reads the sign-in's answer instead of taking any 2xx for a session
   (#525).** `issue`, `list` and `revoke` posted the password to `/_auth/login` and treated every
   answer that was not an error as signed in. An account with a second factor is answered 202

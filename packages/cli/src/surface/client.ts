@@ -26,6 +26,7 @@
 
 import { buildCommandPath } from './command-path.js';
 import { renderCommandUsage } from './describe.js';
+import { SurfaceClientError } from './errors.js';
 import { trustedManifest, type ManifestReader, type SurfaceWarningSink } from './manifest-trust.js';
 import { plain } from './plain.js';
 import { assertTransportSafe } from './transport.js';
@@ -64,7 +65,7 @@ export interface SurfaceClient
 }
 
 /** The manifest request answered something other than 200. */
-export class SurfaceManifestError extends Error
+export class SurfaceManifestError extends SurfaceClientError
 {
     constructor(message: string, readonly status: number)
     {
@@ -103,7 +104,7 @@ async function request(
             ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
+    }).catch((error: unknown) => Promise.reject(unanswered(appUrl, error)));
 
     const text = await response.text();
     let parsed: unknown = text;
@@ -117,6 +118,27 @@ async function request(
     }
 
     return { status: response.status, body: parsed };
+}
+
+/**
+ * A request the network failed, in its own reason.
+ *
+ * `fetch` rejects a request that got no answer with `TypeError: fetch failed`,
+ * which says nothing; what went wrong — the name that did not resolve, the
+ * certificate refused — is its `cause`. A rejection without one is the request
+ * this client built, which `fetch` would not send: a bug, thrown as it is. Its
+ * message can carry the request's own headers, so it is not worded here.
+ */
+function unanswered(appUrl: string, error: unknown): unknown
+{
+    if (!(error instanceof Error) || error.cause === undefined)
+    {
+        return error;
+    }
+
+    const reason = error.cause instanceof Error ? error.cause.message : String(error.cause);
+
+    return new SurfaceClientError(`No answer from the app at ${appUrl} (${plain(reason)}).`, { cause: error });
 }
 
 function manifestRefusal(namespace: string, status: number): SurfaceManifestError

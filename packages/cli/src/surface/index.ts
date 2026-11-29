@@ -16,6 +16,8 @@ export {
 
 export { buildCommandPath } from './command-path.js';
 
+export { SurfaceClientError } from './errors.js';
+
 export { renderCommandUsage } from './describe.js';
 
 export type { SurfaceWarning, SurfaceWarningSink } from './manifest-trust.js';

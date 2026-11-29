@@ -3,6 +3,7 @@
  * the request path a call builds from it.
  */
 
+import { SurfaceClientError } from './errors.js';
 import type { SurfaceCommandDescriptor } from './types.js';
 
 const PATH_BASE = 'https://spfn.invalid';
@@ -141,19 +142,19 @@ export function buildCommandPath(
         const value = params[name];
         if (value === undefined)
         {
-            throw new Error(`Missing path parameter "${name}" (pass --param ${name}=<value>).`);
+            throw new SurfaceClientError(`Missing path parameter "${name}" (pass --param ${name}=<value>).`);
         }
 
         // An empty value would collapse the segment and change which route the
         // app matches, so it is a different request than the operator asked for.
         if (value === '')
         {
-            throw new Error(`Path parameter "${name}" cannot be empty.`);
+            throw new SurfaceClientError(`Path parameter "${name}" cannot be empty.`);
         }
 
         if (climbsOutOfItsSegment(value))
         {
-            throw new Error(
+            throw new SurfaceClientError(
                 `Path parameter "${name}" contains dot segments and cannot be sent: ${JSON.stringify(value)}.`,
             );
         }

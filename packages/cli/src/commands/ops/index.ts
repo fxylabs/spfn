@@ -13,6 +13,8 @@
 
 import { Command } from 'commander';
 import chalk from 'chalk';
+import { SurfaceClientError } from '../../surface/errors.js';
+import { abort } from '../../utils/ops/abort.js';
 import {
     fetchOpsManifest,
     invokeOpsCommand,
@@ -259,6 +261,22 @@ export function destructiveConfirmationRequired(
     return command.effect === 'destructive' || command.metadataRejected === true;
 }
 
+/**
+ * Run an action, printing a failure the surface client has words for as those
+ * words, exit 1 — the way `spfn ops token` prints its own.
+ *
+ * The rule is the error's class, not its having a message: a
+ * `SurfaceClientError` is a failure the client foresaw and worded (the app
+ * refused, could not be reached, answered no manifest; an input that does not
+ * fit the path). Anything else is a bug in the CLI and goes on to the binary's
+ * last resort, trace and all, where it can be reported.
+ */
+function inWords<A extends unknown[]>(action: (...args: A) => Promise<void>): (...args: A) => Promise<void>
+{
+    return async (...args) => await action(...args)
+        .catch((error: unknown) => (error instanceof SurfaceClientError ? abort(error) : Promise.reject(error)));
+}
+
 export const opsCommand = new Command('ops')
     .description("Invoke the app's ops surface (discovered from /_ops/_manifest)");
 
@@ -267,7 +285,7 @@ opsCommand.command('modules')
     .option('--app <url>', 'app URL (or SPFN_OPS_APP)')
     .option('--token <token>', 'ops token (or SPFN_OPS_TOKEN, or keychain)')
     .option('--json', 'print machine-readable JSON')
-    .action(listModules);
+    .action(inWords(listModules));
 
 opsCommand.command('list')
     .description('List the ops commands the app exposes')
@@ -275,7 +293,7 @@ opsCommand.command('list')
     .option('--token <token>', 'ops token (or SPFN_OPS_TOKEN, or keychain)')
     .option('--module <id>', 'show commands from one capability module')
     .option('--json', 'print machine-readable JSON')
-    .action(listCommands);
+    .action(inWords(listCommands));
 
 opsCommand.command('call <name>')
     .description('Invoke one ops command')
@@ -287,7 +305,7 @@ opsCommand.command('call <name>')
     .option('--describe', "print the command's usage instead of calling it")
     .option('--json', 'with --describe, print the raw JSON Schema')
     .option('--yes', 'confirm an effect=destructive command')
-    .action(callCommand)
+    .action(inWords(callCommand))
     // What a command takes is known only to the running app, so it cannot be
     // part of this static help — point at the flag that fetches it.
     .addHelpText('after', '\nA command\'s own inputs: spfn ops call <name> --describe');

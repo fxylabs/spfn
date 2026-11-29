@@ -81,3 +81,146 @@ describe('spfn ops list', () =>
         expect(await listed('--json')).toBe(JSON.stringify([command], null, 2));
     });
 });
+
+/**
+ * A failure the CLI has words for is printed as them, exit 1 — not handed to
+ * the binary's last resort, which prints the error object with its stack.
+ */
+describe('spfn ops — a failure in words', () =>
+{
+    /** `process.exit` is typed `never`, so the exit has to be caught as a throw. */
+    class Exited extends Error
+    {
+        constructor(public readonly code: number | undefined)
+        {
+            super(`process.exit(${code})`);
+        }
+    }
+
+    const APP = 'https://api.example.com';
+    const MANIFEST = {
+        manifestVersion: 1,
+        commands: [{ name: 'forgetKey', method: 'DELETE', path: '/_ops/keys/:key', input: {} }],
+    };
+
+    afterEach(() =>
+    {
+        vi.restoreAllMocks();
+    });
+
+    function answer(status: number, body: string): Response
+    {
+        return new Response(body, { status, headers: { 'content-type': 'application/json' } });
+    }
+
+    /** What `fetch` rejects with when the request got no answer. */
+    function unreachable(reason: string): TypeError
+    {
+        return new TypeError('fetch failed', { cause: new Error(reason) });
+    }
+
+    /** Run `spfn ops <argv>`; a rejection other than the exit is what reaches the last resort. */
+    async function ran(...argv: string[]): Promise<{ code: number | undefined; output: string }>
+    {
+        const printed: unknown[] = [];
+        const record = (...args: unknown[]) =>
+        {
+            printed.push(...args);
+        };
+        vi.spyOn(console, 'log').mockImplementation(record);
+        vi.spyOn(console, 'error').mockImplementation(record);
+        vi.spyOn(process, 'exit').mockImplementation(((code?: number) =>
+        {
+            throw new Exited(code);
+        }) as never);
+        // Commander keeps a parsed --param on the command for its next parse.
+        opsCommand.commands.find(command => command.name() === 'call')?.setOptionValue('param', {});
+
+        const exited = await opsCommand.parseAsync([...argv, '--app', APP, '--token', 'spfn_ops_x'], { from: 'user' })
+            .then(() => undefined, (error: unknown) => (error instanceof Exited ? error : Promise.reject(error)));
+
+        return { code: exited?.code, output: printed.join('\n') };
+    }
+
+    function expectWords({ code, output }: { code: number | undefined; output: string }, line: string): void
+    {
+        expect(output).toContain(`❌ ${line}`);
+        expect(output).not.toMatch(/^ {4}at /m);
+        expect(code).toBe(1);
+    }
+
+    it.each([401, 403])('W1 — list, the manifest refused with %i: the token sentence', async (status) =>
+    {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer(status, '{"error":"Invalid ops token"}'));
+
+        expectWords(await ran('list'),
+            'The app refused the ops token (check --token / SPFN_OPS_TOKEN / keychain).');
+    });
+
+    it('W2 — modules, no ops surface (404): the sentence naming createOpsRouter', async () =>
+    {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer(404, '{"error":"Not Found"}'));
+
+        expectWords(await ran('modules'), 'No ops surface at this app (GET /_ops/_manifest answered 404). '
+            + 'Mount one with createOpsRouter() and .packages([opsRouter]).');
+    });
+
+    it.each([429, 503])('W3 — list, the manifest answered %i: the surface client\'s words', async (status) =>
+    {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer(status, '{"error":"busy"}'));
+
+        expectWords(await ran('list'), `Manifest request failed with status ${status}.`);
+    });
+
+    it('W4 — list, the app cannot be reached: the app URL and the cause\'s message, cleaned', async () =>
+    {
+        // A certificate's names are the server's text, and the cause quotes them.
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+            unreachable('Hostname/IP does not match certificate\'s altnames: DNS:\u001b[2Jevil.example'));
+
+        expectWords(await ran('list'), `No answer from the app at ${APP} `
+            + '(Hostname/IP does not match certificate\'s altnames: DNS:?[2Jevil.example).');
+    });
+
+    it.each([
+        ['not JSON', answer(200, '<html>Bad gateway</html>')],
+        ['not the shape', answer(200, '{"commands":"none"}')],
+    ])('W5 — list, an answer that is %s: the surface client\'s words', async (_kind, response) =>
+    {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(response);
+
+        expectWords(await ran('list'), 'The manifest answer has an unknown shape.');
+    });
+
+    it('W6 — call, the invocation gets no answer: the app URL and the cause\'s message', async () =>
+    {
+        vi.spyOn(globalThis, 'fetch')
+            .mockResolvedValueOnce(answer(200, JSON.stringify(MANIFEST)))
+            .mockRejectedValueOnce(unreachable('read ECONNRESET'));
+
+        expectWords(await ran('call', 'forgetKey', '--param', 'key=k1', '--yes'),
+            `No answer from the app at ${APP} (read ECONNRESET).`);
+    });
+
+    it.each([
+        ['missing', [], 'Missing path parameter "key" (pass --param key=<value>).'],
+        ['empty', ['--param', 'key='], 'Path parameter "key" cannot be empty.'],
+        ['a dot segment', ['--param', 'key=..'], 'Path parameter "key" contains dot segments and cannot be sent: "..".'],
+    ])('W7 — call with a path parameter %s: the parameter\'s own refusal', async (_kind, flags, line) =>
+    {
+        vi.spyOn(globalThis, 'fetch').mockResolvedValue(answer(200, JSON.stringify(MANIFEST)));
+
+        expectWords(await ran('call', 'forgetKey', ...flags, '--yes'), line);
+    });
+
+    it('W-T — a rejection fetch gives no network cause for still reaches the last resort', async () =>
+    {
+        // What fetch throws for a request it will not send — here a header —
+        // is the request this CLI built: a bug, and its text can quote the token.
+        const unsent = new TypeError('Headers.append: "Bearer spfn_ops_x" is an invalid header value.');
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(unsent);
+
+        await expect(ran('list')).rejects.toBe(unsent);
+        expect(process.exit).not.toHaveBeenCalled();
+    });
+});

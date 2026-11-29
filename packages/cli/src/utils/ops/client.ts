@@ -67,12 +67,13 @@ function inOpsTerms(error: unknown): unknown
     }
     if (error.status === 401 || error.status === 403)
     {
-        return new Error('The app refused the ops token (check --token / SPFN_OPS_TOKEN / keychain).');
+        return new SurfaceManifestError(
+            'The app refused the ops token (check --token / SPFN_OPS_TOKEN / keychain).', error.status);
     }
     if (error.status === 404)
     {
-        return new Error('No ops surface at this app (GET /_ops/_manifest answered 404). '
-            + 'Mount one with createOpsRouter() and .packages([opsRouter]).');
+        return new SurfaceManifestError('No ops surface at this app (GET /_ops/_manifest answered 404). '
+            + 'Mount one with createOpsRouter() and .packages([opsRouter]).', error.status);
     }
 
     return error;

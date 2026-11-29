@@ -37,6 +37,7 @@
 import prompts from 'prompts';
 import chalk from 'chalk';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { abort } from './abort.js';
 import { loadAuthCrypto, type ClientKeyPair } from './auth-crypto.js';
 import { joinUrl } from './client.js';
 import { openInBrowser, worthOpening } from './browser.js';
@@ -44,7 +45,6 @@ import { plain } from './plain.js';
 import {
     AppAnswerError,
     AppRefusalError,
-    abort,
     clockTime,
     closeAdminSession,
     postJson,

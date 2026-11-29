@@ -13,6 +13,7 @@
  */
 
 import { unstablePathBecause } from './command-path.js';
+import { SurfaceClientError } from './errors.js';
 import { plain } from './plain.js';
 import type { SurfaceCommandDescriptor, SurfaceManifest, SurfaceModuleDescriptor } from './types.js';
 
@@ -46,7 +47,7 @@ export function trustedManifest(body: unknown, reader: ManifestReader): SurfaceM
     const manifest = body as SurfaceManifest;
     if (manifest?.manifestVersion !== 1 || !Array.isArray(manifest.commands))
     {
-        throw new Error('The manifest answer has an unknown shape.');
+        throw new SurfaceClientError('The manifest answer has an unknown shape.');
     }
 
     const modules = usableModules(manifest.modules, reader);
