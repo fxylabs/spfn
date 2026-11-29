@@ -3069,7 +3069,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   printed on the others. With `--code` the run still said `sign in, choose "Let a terminal in", and
   type the code it shows here.`, though the code was already on the command line; it now prints
   `Using the code from --code. The number this terminal shows next is typed on the app's page:` and
-  the page's URL. Without `--code` the three lines are unchanged. A poll answered
+  the page's URL, and it no longer opens the page in a browser: the operator has it open already,
+  and a press of "Let a terminal in" on a second tab issued a newer code that ended the one being
+  redeemed. Without `--code` the three lines, and when the page is opened, are unchanged. A poll answered
   `DeviceLinkExpiredError` printed `The code ran out, or the page's session ended, before this
   terminal was let in.`, though the server answers that too for a code the issuer cancelled on the
   page; it now reads `The code ran out, was cancelled on the page, or the page's session ended,

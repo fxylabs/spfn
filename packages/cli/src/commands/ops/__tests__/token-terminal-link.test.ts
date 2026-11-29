@@ -597,6 +597,18 @@ describe('spfn ops token issue, through the app\'s terminal page', () =>
         expect(spawn).toHaveBeenCalledWith('xdg-open', [PAGE_URL], expect.anything());
     });
 
+    it('K10: with --code a local Linux desktop opens no second page', async () =>
+    {
+        Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+        vi.stubEnv('DISPLAY', ':0');
+
+        await issue(['--code', 'WDJB-MJHT']);
+
+        expect(printed()).toContain(PAGE_URL);
+        expect(spawn).not.toHaveBeenCalled();
+        expect(trace).toEqual(FULL_RUN);
+    });
+
     it.each([
         {
             outcome: 'a wrong number', route: 'POST /_auth/device/link/poll',

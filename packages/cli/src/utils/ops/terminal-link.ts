@@ -225,7 +225,9 @@ export async function openLinkedSession(
 
 /**
  * Where the page is. With `--code` the operator has already been there for the
- * code, so they are told only that the number goes there next.
+ * code, so they are told only that the number goes there next, and the page is
+ * not opened again: a second tab's "Let a terminal in" would issue a newer code
+ * and end the one being redeemed.
  */
 function announcePage(page: TerminalPage, door: LinkDoor): void
 {
@@ -246,7 +248,7 @@ function announcePage(page: TerminalPage, door: LinkDoor): void
         console.log(chalk.yellow('This page is plain http to another machine, so it is not opened here: '
             + 'the CLI refuses such an address for --app.'));
     }
-    else if (door.browser)
+    else if (door.browser && door.code === undefined)
     {
         openInBrowser(page.pageUrl);
     }

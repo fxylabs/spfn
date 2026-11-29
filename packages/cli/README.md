@@ -1394,7 +1394,8 @@ page before declaring it: the CLI prints whatever URL the app names. The CLI ope
 browser only from a terminal on this machine — not over SSH, not on Linux without a display —
 and only for https or a loopback address — a page on plain http to another host is printed with
 a line saying it is not opened, since the CLI refuses such an address for `--app`, and the run
-goes on; `--no-browser` turns that off. Where stdin is not a
+goes on; `--no-browser` turns that off, and so does `--code`, since the code came from that page
+already open. Where stdin is not a
 terminal but the output is watched (`kubectl exec` without `-t`, a runner), pass the code as
 `--code <code>`: it shows in `ps` and in shell history, but the CLI redeems it first and a
 redeemed code answers 404 to everyone else, so what leaks is a spent code. With `--code` the CLI
