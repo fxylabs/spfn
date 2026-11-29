@@ -2249,7 +2249,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   where that is empty (`localhost` on `::1` and `127.0.0.1`, both refused) the reasons its `errors`
   carry, each once, or its code; it and the app URL have control characters replaced. Only the
   network's failures are worded this way: a rejection whose cause is a `TypeError` — `Invalid URL`,
-  a request `fetch` would not send — keeps its trace. The surface client marks these failures with
+  a request `fetch` would not send — or undici's `UND_ERR_INVALID_ARG` refusal to build one keeps
+  its trace. The surface client marks these failures with
   a new export, `SurfaceClientError` from `spfn/surface` (`SurfaceManifestError` now extends it); an
   error of any other class is a bug in the CLI and keeps its trace. For library callers of
   `spfn/surface`: a network failure now rejects with a `SurfaceClientError` instead of `fetch`'s
@@ -2261,7 +2262,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   An app URL carrying a user name or a password is refused, printed without them, and the ops token
   — from `--token`, `SPFN_OPS_TOKEN` or the keychain — loses the whitespace around it (the `\r` an
   env file leaves) and is refused, naming where it came from, if it still holds a character an HTTP
-  header cannot carry. Before, `fetch` refused both with a trace that quoted the password or
+  header cannot carry — a control character other than tab, DEL, or one past U+00FF: the set
+  Node's `fetch` refuses as it builds the request. Before, `fetch` refused both with a trace that quoted the password or
   `Bearer <token>`.
 
 - **spfn: `spfn ops token` reads the sign-in's answer instead of taking any 2xx for a session

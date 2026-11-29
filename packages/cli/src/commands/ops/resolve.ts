@@ -22,10 +22,13 @@ interface FoundToken
 }
 
 /**
- * What an HTTP header value cannot carry: NUL, CR, LF, and any character past
- * U+00FF. `fetch` refuses to build a request holding one.
+ * What the client will not put in an HTTP header value: any character but a
+ * tab, printable ASCII and U+0080–U+00FF. `Headers` refuses fewer (NUL, CR, LF,
+ * past U+00FF); Node's undici checks again as it builds the request and
+ * refuses the rest of the control characters and DEL — the set here is the
+ * stricter of the two, the one a request is actually built under.
  */
-const UNCARRIABLE = /[\0\r\n]|[^\0-\u00ff]/;
+const UNCARRIABLE = /[^\t\x20-\x7e\x80-\xff]/;
 
 /**
  * Refuse an app URL that would carry a secret in the clear.

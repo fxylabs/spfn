@@ -136,13 +136,19 @@ async function request(
  * refuses to send is a value it will not use, and WHATWG `fetch` reports that
  * as a `TypeError`: an unparsable URL's cause is `TypeError: Invalid URL` (its
  * `code`, `ERR_INVALID_URL`, does not make it the network's), and an invalid
- * header or a URL with credentials has no cause at all. The one refusal the
- * rule cannot tell from the network's is a port the fetch standard blocks
- * (25, 6000, …): `Error: bad port`, which reads as no answer.
+ * header or a URL with credentials has no cause at all. Node's undici checks
+ * a header again as it builds the request, and refuses one `Headers` let
+ * through (a control character, DEL) with an `InvalidArgumentError` — not a
+ * `TypeError`, but a value refused all the same, before any byte was sent: its
+ * code, `UND_ERR_INVALID_ARG`, says so. The one refusal the rule cannot tell
+ * from the network's is a port the fetch standard blocks (25, 6000, …):
+ * `Error: bad port`, which reads as no answer.
  */
 function isNetworkFailure(cause: unknown): cause is Error
 {
-    return cause instanceof Error && !(cause instanceof TypeError);
+    return cause instanceof Error
+        && !(cause instanceof TypeError)
+        && (cause as { code?: unknown }).code !== 'UND_ERR_INVALID_ARG';
 }
 
 /**

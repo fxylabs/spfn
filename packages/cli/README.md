@@ -1338,8 +1338,8 @@ about it is rewritten. A URL carrying a user name or a password is refused, and 
 without them.
 
 The ops token resolves `--token` → `SPFN_OPS_TOKEN` → macOS keychain, without the whitespace
-around it. A token that still holds a character an HTTP header cannot carry (NUL, CR, LF, or
-one past U+00FF) is refused, naming where it came from, never its value. Its lifecycle is
+around it. A token that still holds a character an HTTP header cannot carry (a control
+character other than tab, DEL, or one past U+00FF) is refused, naming where it came from, never its value. Its lifecycle is
 managed with:
 
 ```bash
@@ -1485,9 +1485,9 @@ network's reason>).`), an answer the network broke off (`The answer from the app
 broke off (<the network's reason>).`), an answer that is not a manifest, a path parameter that
 does not fit — is a `SurfaceClientError` (`SurfaceManifestError` is one), its message
 terminal-safe, so a caller can print it as it is. A network failure keeps `fetch`'s rejection
-as its `cause`; it is one whose cause is an error other than a `TypeError` — what `fetch`
-refuses to send (a URL it cannot parse, a header it cannot carry) is a `TypeError` and is
-thrown as it is, like anything else the client throws: a bug. The library prints nothing
+as its `cause`; it is one whose cause is an error other than a `TypeError` or undici's
+`UND_ERR_INVALID_ARG` — what `fetch` refuses to send (a URL it cannot parse, a header it
+cannot carry) is one of those two and is thrown as it is, like anything else the client throws: a bug. The library prints nothing
 and does not load the CLI's terminal stack; `spfn ops` is this client on `/_ops` with its own
 printer, which prints a `SurfaceClientError` as `❌ <message>`, exit 1.
 

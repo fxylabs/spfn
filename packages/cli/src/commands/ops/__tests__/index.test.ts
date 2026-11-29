@@ -288,6 +288,17 @@ describe('spfn ops — a failure in words', () =>
         expect(process.exit).not.toHaveBeenCalled();
     });
 
+    it('P3 — a header undici refused to build is no failure of the network: it still reaches the last resort', async () =>
+    {
+        // Nothing was sent. undici's refusal is an InvalidArgumentError, not a TypeError, and its code says so.
+        const refused = Object.assign(new Error('invalid Authorization header'), { name: 'InvalidArgumentError', code: 'UND_ERR_INVALID_ARG' });
+        const unsent = new TypeError('fetch failed', { cause: refused });
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(unsent);
+
+        await expect(ran('list')).rejects.toBe(unsent);
+        expect(process.exit).not.toHaveBeenCalled();
+    });
+
     it('B1 — list, the manifest answer breaks off: the app URL and the reason', async () =>
     {
         vi.spyOn(globalThis, 'fetch').mockResolvedValue(brokenOff());

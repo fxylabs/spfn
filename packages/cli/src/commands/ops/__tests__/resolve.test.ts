@@ -7,6 +7,8 @@
  * detail, which is what these tests pin.
  */
 
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAppUrl, resolveToken } from '../resolve.js';
 
@@ -192,4 +194,42 @@ describe('resolveToken', () =>
         expect(printed()).toContain(`❌ The ops token from ${from} holds a character an HTTP header cannot carry.`);
         expect(printed()).not.toContain('s3cret');
     });
+
+    it.each(['\u0001', '\u001b', '\u007f', '\u000b'])('R1 — a token fetch will not put in a header (%j inside) is refused before the request', async (inner) =>
+    {
+        const token = `spfn_ops_s3cret${inner}tail`;
+        await expect(resolveToken({ token }, 'https://api.example.com')).rejects.toThrow(Exited);
+        expect(printed()).toContain('❌ The ops token from --token holds a character an HTTP header cannot carry.');
+    });
+
+    it('R2 — the check accepts a character inside a token exactly when the real fetch sends it', async () =>
+    {
+        // Node's fetch decides what a header carries; this asks it, so a Node that moves its set fails here.
+        let reached = 0;
+        const listener = createServer((_req, res) =>
+        {
+            reached++;
+            res.end();
+        });
+        await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+        const url = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/`;
+        const codePoints = [...Array.from({ length: 0x100 }, (_, cp) => cp), 0x100, 0x2028, 0x20ac, 0xfeff, 0x1f511];
+
+        const disagreements: string[] = [];
+        for (const cp of codePoints)
+        {
+            const token = `spfn_ops_a${String.fromCodePoint(cp)}b`;
+            const accepted = await resolveToken({ token }, url).then(() => true, () => false);
+            const before = reached;
+            await fetch(url, { headers: { Authorization: `Bearer ${token}` } }).then(answer => answer.text(), () => undefined);
+            if (accepted !== (reached > before))
+            {
+                disagreements.push(`U+${cp.toString(16).padStart(4, '0')}`);
+            }
+        }
+        await new Promise(resolve => listener.close(resolve));
+
+        expect(disagreements).toEqual([]);
+    });
 });
+
