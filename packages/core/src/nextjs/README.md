@@ -165,7 +165,10 @@ await api.listAll.call();
 The client picks the HTTP method to the **proxy** purely from input shape:
 
 - Has `body` **or** non-empty `formData` → `POST /api/rpc/{routeName}` (JSON body, or
-  `multipart/form-data` when `formData` is present)
+  `multipart/form-data` when `formData` is present). The JSON body is the whole input, not the
+  route's body alone: `{ "body": { … } }`, and `{ "params": { … }, "query": { … }, "body": { … } }`
+  for a call that also has params or a query — the proxy fills `:params` into the path and turns
+  `query` into the query string, as it does for the `?input=` of a GET
 - Otherwise → `GET /api/rpc/{routeName}?input={encoded}` (browser-cacheable)
 
 This is the method to the proxy only. The *actual* backend method (PUT/PATCH/DELETE/…) is

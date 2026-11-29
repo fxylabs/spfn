@@ -4008,7 +4008,7 @@ and `approved` until the key is collected):
 | `issued` | the code, large; a countdown to `expiresAtMillis`; "Type it into your terminal. Never read this code to anyone — nobody, support included, needs it." | **Cancel** → `cancel` → "Cancelled. Nothing was let in." |
 | `redeemed` | "A terminal used the code:" its `deviceName`, `platform`, `fingerprintPrefix` and `redeemedAtMillis`; a two-digit box with no prefill and no autocomplete; "Type only the number your own terminal shows; never one someone tells you. If your terminal shows an error and no number, press Refuse." | **Let it in** → `confirm` with the typed number as `choice` — on 403 `STEP_UP_REQUIRED` it steps up and sends the same number again. **Refuse** → `deny` |
 | `approved` | "The terminal is in for at most" `keyLifetimeMillis` ", and every token it issues is listed and announced." | **Cancel** → `cancel` → "Cancelled before the terminal took its key. Nothing was let in." A 409 `DeviceLinkAlreadyHandledError` means the terminal took the key first: show `consumed` |
-| `consumed` | "The terminal has its key. It may issue, list and revoke ops tokens as you for at most" `keyLifetimeMillis` "from now, and signs out when its command ends." A bound account: "The terminal has its key. It may list and revoke ops tokens as you for at most" `keyLifetimeMillis` "from now, and signs out when its command ends. It cannot issue them: issue tokens from a browser that holds your passkey." To cut it off sooner: sign that key out — `listKeys`, the key with `reach: 'opsTokens'` and the `fingerprintPrefix` shown at `redeemed`, then `revokeKey` with its `keyId` ([Registered devices](#registered-devices-key-management)) | **Let a terminal in** |
+| `consumed` | "The terminal has its key. It may issue, list and revoke ops tokens as you for at most" `keyLifetimeMillis` "from now, and signs out when its command ends." A bound account: "The terminal has its key. It may list and revoke ops tokens as you for at most" `keyLifetimeMillis` "from now, and signs out when its command ends. It cannot issue them: issue tokens from a browser that holds your passkey." To cut it off sooner: sign that key out — `listKeys`, the key with `reach: 'opsTokens'` and the `fingerprintPrefix` shown at `redeemed`, then `revokeKey` with its `keyId` ([Registered devices](#registered-devices-key-management)). The `consumed` answer still carries what `redeemed` showed — `deviceName`, `platform`, `fingerprintPrefix`, `redeemedAtMillis` — and `reach` and `keyLifetimeMillis`: collecting the key moves only the status. The page stops following `status` here and keeps what it read: past `expiresAtMillis` a read of the link answers 400 `DeviceLinkExpiredError`, consumed or not | **Let a terminal in** |
 | `denied`, or `status` answers 400 `DeviceLinkExpiredError` | after a wrong number: "That is not your terminal's number. Nothing was let in." After Refuse: "Refused." When the code ran out: "The code ran out, or a newer one replaced it. Nothing was let in." | **Let a terminal in** |
 
 **After its own Cancel**, the page keeps "Cancelled". `cancel` answers the link as `expired` and
@@ -4023,6 +4023,17 @@ tab ends the link the first tab shows, and the first tab's long poll answers 400
 apart, so its line names both. The terminal is told only that the
 code ran out: its poll answers the same 400, and the CLI prints that line for it (the
 [CLI README](../cli/README.md) owns what the terminal says).
+
+**A reload starts the page over at "no link yet"**, and the link it showed is not ended by it. That
+link stays live on the server until its time runs out or the next press of **Let a terminal in**
+replaces it, and the reloaded page can no longer cancel, confirm or refuse it: those calls name the
+link by the `linkId` that only `issue` answered. A terminal given the old code still redeems it and
+shows a number — which nobody can type anywhere, so nothing is let in, and the terminal's poll
+waits until the code runs out or is replaced. To end it at once, press **Let a terminal in** again
+(and Cancel the new link, if no terminal is waiting): one link is live per issuing key. The page
+does not try to pick the old link up again: no route answers a key's live link without its
+`linkId`, and `status` never answers the code — only `issue` does — so picking it up would mean
+keeping a live code in the browser's storage, where it outlives the screen that showed it.
 
 **What the page can take back once the number was accepted, and what it cannot.** Once `confirm`
 accepted the number the link is `approved`, and until the terminal's poll collects the key,
@@ -4055,13 +4066,29 @@ classes and not their parents in `@spfn/core/errors`: `DeviceLinkWrongMatchError
 | `DeviceLinkNotRedeemedError` | 409 | `confirmDeviceLink`, `denyDeviceLink` while `issued` | not reached from the table's controls; read `status` |
 | `DeviceLinkNotFoundError` | 404 | `getDeviceLinkStatus`, `confirmDeviceLink`, `denyDeviceLink`, `cancelDeviceLink` | the link is not this browser's key's — the browser signed in again since `issue`: back to no link |
 | `MfaVerificationFailedError` | 401 | `mfaStepUp` | a wrong code: ask again |
-| `SecondFactorLockedError` | 429 `SECOND_FACTOR_LOCKED` | `mfaStepUp` | no code is accepted until `Retry-After` |
+| `SecondFactorLockedError` | 429 `SECOND_FACTOR_LOCKED` | `mfaStepUp` | no code is accepted for `error.retryAfter` seconds (the `Retry-After` header's value) |
 
 Anything else is not an answer about the link. A network failure, a timeout or a proxy's 502
 (`ApiError`), a rate limit (`TooManyRequestsError`), a busy account (`AccountBusyError`, 503) or a
-5xx: say it failed and offer the same control again, from the same state. A refusal that ends the
-session (the proxy has cleared the cookies): reload, and the page's own check sends the visitor to
-sign in.
+5xx: say it failed and offer the same control again, from the same state.
+
+**A refusal about the session, not the link: reload.** The page's own check then sends the visitor
+where the session can be put right. Two kinds of answer, both from the proxy's decision on the
+backend's refusal (`judgeAnswer` in `nextjs/interceptors/general-auth.ts`, over the table in
+`server/lib/admission-refusal.ts`):
+
+- **The session is over — the proxy cleared the cookies**, and the reload sends the visitor to sign
+  in: `KeyRevokedError` (the key was revoked — signed out elsewhere, a password change, a global
+  revocation), `KeyExpiredError` (an unbound key past its time, or a bound one past its renewal
+  grace), `SessionContextChangedError` (a [bound](#session-binding) key from another browser
+  family), `AccountNotFoundError`, `AccountDisabledError` and `AccountPendingDeletionError`. All
+  six are 401s or 403s that extend core's `UnauthorizedError` or `ForbiddenError`; test the six by
+  name, since that parent is also what refusals that end nothing answer.
+- **A bound session whose key ran out, inside its grace: `SessionRenewalRequiredError`** (401). The
+  proxy keeps the cookies — one passkey prompt puts a new key in them — and the reload's
+  `getAuthSessionData()` answers `'renewal-required'`, which sends the visitor to the renewal page
+  with the page's path to come back to. The page tells a bound session from an unbound one by this
+  class alone: an unbound key that runs out answers `KeyExpiredError`, cookies cleared.
 
 ### Registered devices (key management)
 
@@ -4986,6 +5013,7 @@ export default async function SecurityPage({ searchParams }: { searchParams: Pro
 ```tsx
 // app/account/security/totp-enrolment.tsx
 'use client';
+
 import { useState } from 'react';
 import { authApi } from '@spfn/auth';
 import { stepUpWithPasskey } from '@spfn/auth/client';
@@ -5022,11 +5050,17 @@ export function TotpEnrolment({ returnPath }: { returnPath: string })
             setPending(null);   // back to the start button: enrol again
             setProblem('This set-up was ended on another device or by a password change. Start again.');
         }
+        else if (error instanceof MfaVerificationFailedError)
+        {
+            setProblem('That code did not verify. Try the next one.');
+        }
+        else if (error instanceof SecondFactorLockedError)
+        {
+            setProblem('Too many wrong codes. Try again later.');
+        }
         else
         {
-            setProblem(error instanceof MfaVerificationFailedError ? 'That code did not verify. Try the next one.'
-                : error instanceof SecondFactorLockedError ? 'Too many wrong codes. Try again later.'
-                : 'Something went wrong. Try again.');
+            setProblem('Something went wrong. Try again.');
         }
     }
 
@@ -5093,8 +5127,8 @@ export function TotpEnrolment({ returnPath }: { returnPath: string })
 
     return (
         <form action={(form) => confirm(String(form.get('code')))}>
-            <QrCode value={pending.otpauthUri} />
-            <p>Or type this key: <code>{pending.secret}</code></p>
+            <p>Add this key to your authenticator app: <code>{pending.secret}</code></p>
+            <p><a href={pending.otpauthUri}>Or open it in an authenticator app on this device</a></p>
             <input name="code" inputMode="numeric" autoComplete="one-time-code" />
             {problem && <p>{problem}</p>}
             <button>Turn it on</button>
@@ -5118,9 +5152,10 @@ function RecoveryCodes({ codes, returnPath }: { codes: string[]; returnPath: str
 }
 ```
 
-- **`mfaTotpEnroll.call({ body: {} })`** answers `{ secret, otpauthUri }`. Draw the `otpauth://`
-  URI as a QR code — the package draws none — and show the base32 secret as text, for an app that
-  cannot scan. Nothing is enrolled yet, and nothing reads the secret back: calling it again
+- **`mfaTotpEnroll.call({ body: {} })`** answers `{ secret, otpauthUri }`. The block shows the
+  base32 secret as text, to type into an app, and the `otpauth://` URI as a link, which opens an
+  authenticator app on the same device. A QR code of that URI, for a phone to scan, is the app's
+  to draw with the library it likes: this package draws none. Nothing is enrolled yet, and nothing reads the secret back: calling it again
   replaces it. On a confirmed enrolment it is 409 `MfaAlreadyEnrolledError` — say so, and go on
   (another tab may have finished the enrolment). On an enrolled account (adding TOTP beside a
   passkey) it asks the step-up window first, as the [table above](#the-step-up-window) says: 403
@@ -5129,10 +5164,10 @@ function RecoveryCodes({ codes, returnPath }: { codes: string[]; returnPath: str
   `{ recoveryCodes }`: ten codes, shown this once and never again — the page says to write them
   down — and `[]` under `recoveryCodes: false`. A wrong code is 401 `MfaVerificationFailedError`,
   and the pending secret stays for another try. Five wrong proofs in fifteen minutes lock the
-  factor: 429 `SecondFactorLockedError` until `Retry-After`. From another session, or after a
+  factor: 429 `SecondFactorLockedError`, whose `retryAfter` is the seconds until the lock ends. From another session, or after a
   password change or a sign-out of every other device, it is 400 `MfaNotEnrolledError`: the
   pending secret is gone, so the page drops it and enrols again from the start — a new secret,
-  a new QR code. An account that enrolled another factor since `enroll` is asked its step-up here
+  a new `otpauth:` URI. An account that enrolled another factor since `enroll` is asked its step-up here
   (403 `STEP_UP_REQUIRED`); after it, the same code goes again. In the
   [enrolment-only state](#enrolling-when-the-account-already-holds-a-credential), an account that
   already holds a credential proves it on this device (`mfa/step-up`) before either call: either
@@ -5324,16 +5359,18 @@ just sealed.
 ```tsx
 // app/auth/mfa/page.tsx — a server component
 import { redirect } from 'next/navigation';
-import { getSession, isSafeReturnPath } from '@spfn/auth/nextjs/server';
+import { isSafeReturnPath } from '@spfn/auth/nextjs/server';
 import { MfaForm } from './mfa-form';
 
-export default async function MfaPage({ searchParams }: { searchParams: Promise<{ returnUrl?: string | string[] }> })
-{
-    // A repeated parameter arrives as an array, and is no return path
-    const { returnUrl } = await searchParams;
+type MfaSearch = { challenge?: string | string[]; returnUrl?: string | string[] };
 
-    // Already signed in: nothing to confirm.
-    if (await getSession())
+export default async function MfaPage({ searchParams }: { searchParams: Promise<MfaSearch> })
+{
+    // A repeated parameter arrives as an array, and is neither a challenge nor a return path
+    const { challenge, returnUrl } = await searchParams;
+
+    // No challenge: no sign-in is under way. The page there checks the session itself.
+    if (typeof challenge !== 'string')
     {
         redirect(typeof returnUrl === 'string' && isSafeReturnPath(returnUrl) ? returnUrl : '/');
     }
@@ -5342,9 +5379,22 @@ export default async function MfaPage({ searchParams }: { searchParams: Promise<
 }
 ```
 
+**The page decides by its URL, never by the cookie.** A `?challenge=` says a sign-in is under way,
+and the form is shown — whatever session cookie the browser still holds. `getSession()` is no
+answer to "already signed in": it only unseals the cookie ([what it
+proves](#how-do-i-read-the-session-in-a-nextjs-page)), and a sign-in that answers 202 leaves the
+old cookie in place. A browser whose key was ended on another device still holds that cookie, so
+a page that sent it on whenever `getSession()` answered would send it to the protected page, which
+sends it to sign in, which sends it back here — and the form would never be shown. Without a
+challenge there is nothing to confirm: the page sends the visitor to the return path, and the
+protected page there makes the live check (`getAuthSessionData()`, [how a page protects
+itself](#how-do-i-protect-a-page-and-come-back-to-it-after-sign-in)). That redirect comes before
+`useMfaConfirm` runs, so the return path is kept.
+
 ```tsx
 // app/auth/mfa/mfa-form.tsx
 'use client';
+
 import { useState } from 'react';
 import { useMfaConfirm } from '@spfn/auth/nextjs/client';
 
@@ -5354,7 +5404,7 @@ export function MfaForm()
     const [code, setCode] = useState('');
 
     return (
-        <form onSubmit={(event) => { event.preventDefault(); mfa.submitCode(code); }}>
+        <form action={() => mfa.submitCode(code)}>
             <input value={code} onChange={(event) => setCode(event.target.value)} autoComplete="one-time-code" />
             {mfa.state === 'wrong' && <p>That code did not verify. Check your authenticator.</p>}
             {mfa.state === 'expired' && <p>That sign-in expired. <a href="/auth/login">Sign in again</a>.</p>}
@@ -5389,7 +5439,9 @@ place, `checkSecondFactorProof`, whichever route it arrived on: `mfa/verify`, `m
   before it, so no burst on either side of a window's edge gets more than five. The fifth locks the
   second factor: for fifteen minutes from that failure no proof is accepted, right or wrong —
   **429 `SECOND_FACTOR_LOCKED`** (`SecondFactorLockedError`) with a `Retry-After` header — and no
-  further failure is counted. The lock ends by itself. Signing in with the first factor is not blocked; the 202 it answers waits.
+  further failure is counted. The error carries the same wait as `retryAfter`, in whole seconds
+  until the lock ends; the body carries it, and the client restores it on the class it rejects
+  with, so a page reads `error.retryAfter`. The lock ends by itself. Signing in with the first factor is not blocked; the 202 it answers waits.
 - **One budget, not one per attempt.** A fresh sign-in mints a fresh new-device challenge and no
   fresh tries; `mfa/step-up` and `mfa/verify` spend the same budget.
 - **A success resets nothing.** Failures leave the count only when their window passes, so a
@@ -5711,23 +5763,81 @@ does not need one, and no browser-family check for a key that is no longer bound
 > it, and an assertion that does not verify spends it, so a renewal is retried with new options.
 
 ```tsx
+// app/auth/renew/renew-session.tsx
 'use client';
-import { renewSession } from '@spfn/auth/client';
+
+import { useState } from 'react';
 import { authApi } from '@spfn/auth';
+import { renewSession, type PasskeyFailureReason } from '@spfn/auth/client';
+import { SessionRenewalRefusedError } from '@spfn/auth/errors';
+
+const PROBLEMS: Record<PasskeyFailureReason, string> = {
+    'unsupported': 'This browser cannot use a passkey. Sign in again instead.',
+    'cancelled': 'Your passkey did not confirm it is you. Try again.',
+    'no-credential': 'Your passkey did not confirm it is you: the prompt was closed, or this device holds none of your passkeys. Try again.',
+    'busy': 'Your account was busy with another change. Nothing was spent: try again in a moment.',
+    'error': 'Something went wrong. Try again.',
+};
 
 export function RenewSession({ returnTo }: { returnTo: string })
 {
-    return <button onClick={async () =>
-    {
-        const result = await renewSession(authApi);
+    const [problem, setProblem] = useState<string | null>(null);
+    const signIn = `/auth/login?returnUrl=${encodeURIComponent(returnTo)}`;
 
-        if (result.ok)
+    async function renew()
+    {
+        setProblem(null);
+
+        const result = await renewSession(authApi).catch((error: unknown) =>
         {
-            location.href = returnTo;
+            if (error instanceof SessionRenewalRefusedError)
+            {
+                window.location.assign(signIn);   // the server will not renew this key: sign in
+            }
+            else
+            {
+                setProblem(PROBLEMS.error);   // a network failure, a rate limit, a 5xx of the options call
+            }
+
+            return null;
+        });
+
+        if (result?.ok)
+        {
+            window.location.assign(returnTo);
         }
-    }}>Confirm it's you</button>;
+        else if (result)
+        {
+            setProblem(PROBLEMS[result.reason]);
+        }
+    }
+
+    return (
+        <>
+            {problem && <p>{problem}</p>}
+            <button onClick={renew}>Confirm it is you</button>
+            <a href={signIn}>Sign in again instead</a>
+        </>
+    );
 }
 ```
+
+What `renewSession(authApi)` answers, and what the page does with each:
+
+| answer | means | the page |
+|---|---|---|
+| `{ ok: true, keyId }` | a new bound key is sealed into the cookie | full navigation to the return path |
+| rejects with `SessionRenewalRefusedError` (401) | the server will not renew this key — past its grace, revoked, an inactive account, an assertion that did not verify, a spent challenge: one answer for all of them | sign in, with the return path |
+| rejects with anything else | the options call did not get an answer — a network failure, a rate limit, a 5xx | say it failed; the same button again |
+| `{ ok: false, reason: 'busy' }` | the verify answered 503 (`AccountBusyError`): another change to the account held it. The renewal wrote nothing and its challenge is unspent — the passkey is not the problem | try again in a moment; the visitor is still signed in |
+| `{ ok: false, reason: 'no-credential' }` | the browser's `NotAllowedError`: the prompt was dismissed, or this device offered none of the account's passkeys — the browser does not say which | try again |
+| `{ ok: false, reason: 'unsupported' }` | this browser has no WebAuthn: it cannot renew a bound session | sign in |
+| `{ ok: false, reason: 'error' }` | the ceremony failed some other way (`error` carries it) | try again |
+
+`renewSession` never answers `cancelled` — that reason belongs to the registration helpers — but
+`PasskeyFailureReason` lists it, so the page's table carries a line for it. The renewal routes'
+refusals never clear the cookies (the proxy leaves them alone on those paths), so the session the
+visitor signs in with replaces the one that could not be renewed.
 
 Its page — at `SPFN_AUTH_SESSION_RENEW_PATH` — reads the `?returnUrl=` a
 [protected page](#how-do-i-protect-a-page-and-come-back-to-it-after-sign-in) sent, through
@@ -5934,6 +6044,14 @@ redirects to its `defaultRedirectUrl` (`/` unless you pass one). The rule is exp
 `isSafeReturnPath` from `@spfn/auth/server`, `@spfn/auth/nextjs/server`, and
 `@spfn/auth/nextjs/client` for apps that validate a destination before calling
 `getGoogleOAuthUrl`.
+
+What `isSafeReturnPath(value)` accepts is a path that begins with one `/`, with any query string
+and fragment after it: `/dashboard`, `/account/security?returnUrl=%2Fadmin%2Fterminal`,
+`/docs#setup`. It refuses everything else — a value that does not begin with `/` (an absolute
+URL, a bare `dashboard`, `''`), `//host`, any backslash, any `..`, a tab, CR or LF anywhere, and a
+`:` in the first segment before any `/`, `?` or `#` (`/javascript:x`). The value is judged as
+written: nothing is percent-decoded. It takes a string only — it throws on anything else — so a
+page checks `typeof value === 'string'` first.
 
 Built-in OAuth routes: `POST /_auth/oauth/google/url`, `GET /_auth/oauth/google` (redirect),
 `GET /_auth/oauth/google/callback`, `POST /_auth/oauth/finalize`, `GET /_auth/oauth/providers`,
@@ -7012,7 +7130,8 @@ string only — it throws on anything else — so a page types the value as
   same session is admitted there. An enrolled account steps up first: the change answers 403
   `STEP_UP_REQUIRED` until it has.
 - **A renewal.** The renewal page reads `?returnUrl=` as the sign-in page does and hands it to
-  `RenewSession`, which navigates there once `renewSession` succeeds
+  `RenewSession`, which navigates there once `renewSession` succeeds, and sends the visitor to
+  sign in with it when the server refuses the renewal (`SessionRenewalRefusedError`)
   ([the renewal page](#session-binding)).
 - **A required second factor.** The enrolment page reads `?returnUrl=` the same way and goes there
   once the factor is on — after the recovery codes have been shown and the visitor has said they
@@ -7036,6 +7155,7 @@ export default async function SignInPage({ searchParams }: { searchParams: Promi
 ```tsx
 // app/auth/login/sign-in-form.tsx
 'use client';
+
 import { useState } from 'react';
 import { authApi } from '@spfn/auth';
 import { InvalidCredentialsError } from '@spfn/auth/errors';
@@ -7087,6 +7207,7 @@ export function SignInForm({ returnPath }: { returnPath: string })
 ```tsx
 // app/account/password/password-form.tsx — its page reads ?returnUrl= as the sign-in page does
 'use client';
+
 import { useState } from 'react';
 import { authApi } from '@spfn/auth';
 import { InvalidCredentialsError, StepUpRequiredError } from '@spfn/auth/errors';
@@ -7102,9 +7223,7 @@ export function PasswordForm({ returnPath }: { returnPath: string })
             newPassword: String(form.get('newPassword')),
         } }).then(() => true, (error: unknown) =>
         {
-            setProblem(error instanceof InvalidCredentialsError ? 'Your current password is not that.'
-                : error instanceof StepUpRequiredError ? 'Confirm your second factor first.'
-                : error instanceof Error ? error.message : 'Something went wrong. Try again.');
+            setProblem(problemOf(error));
 
             return false;
         });
@@ -7123,6 +7242,22 @@ export function PasswordForm({ returnPath }: { returnPath: string })
             <button>Change password</button>
         </form>
     );
+}
+
+function problemOf(error: unknown): string
+{
+    if (error instanceof InvalidCredentialsError)
+    {
+        return 'Your current password is not that.';
+    }
+
+    if (error instanceof StepUpRequiredError)
+    {
+        return 'Confirm your second factor first.';
+    }
+
+    // A ValidationError's message is the password rule's reason
+    return error instanceof Error ? error.message : 'Something went wrong. Try again.';
 }
 ```
 
