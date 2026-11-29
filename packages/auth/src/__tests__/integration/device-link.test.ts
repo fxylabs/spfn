@@ -24,7 +24,8 @@
  * | R8 | redeemed | confirm, right number | 200 | approved |
  * | R9 | redeemed | confirm, wrong number | 400, no second pick | denied (wrong_match) |
  * | R10 | redeemed | deny | 200 | denied (refused) |
- * | R11 | any | status / confirm / deny / cancel by another key or account | 404 | unchanged |
+ * | R10 | approved | deny | 409 AlreadyHandled; the poll still collects | unchanged |
+ * | R11 | redeemed / approved | status / confirm / deny / cancel by another key or account | 404 | unchanged |
  * | R12 | approved | poll | login; key registered under the issuer's account | consumed |
  * | R13 | redeemed | poll | pending + intervalMillis | unchanged |
  * | R14a | denied (wrong_match) | poll | 400 WrongMatch, no key registered | unchanged |
@@ -32,7 +33,9 @@
  * | R14c | denied (no reason — a row denied before the column) | poll | 403 Denied | unchanged |
  * | R15 | past expiry | any call | 400 expired | expired |
  * | R16 | issued / redeemed | issuer's key revoked or signed out | expired at the next call | expired |
- * | R17 | issued / redeemed | cancel | 200 | expired |
+ * | R17 | issued / redeemed / approved | cancel | 200; an approved link's poll then 400 Expired, no key | expired |
+ * | R17 | consumed | cancel | 409 AlreadyHandled; the collected key still signs | unchanged |
+ * | R17 | approved | cancel and poll queued on the account lock, in each order | the first wins: 200 + Expired, or the key + 409 | expired / consumed |
  * | R18 | approved | two polls at once | one registers the key, the other 404 | consumed |
  *
  * Two races sit beside R9 and R10: a right and a wrong pick landing together, and
@@ -42,7 +45,7 @@
 
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
 import { Hono } from 'hono';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 import { setupTestDb, teardownTestDb, clearTables, getTestDb, isDatabaseAvailable } from '../helpers/db';
 import { users, userPublicKeys, deviceLinks } from '@/server/entities';
@@ -68,6 +71,9 @@ const PASSWORD = 'Password123!';
 
 const UNKNOWN_USER_CODE = 'ZZZZ-ZZZZ';
 const UNKNOWN_LINK_ID = '00000000-0000-4000-8000-000000000000';
+
+/** How many approved links the cancel-and-poll race is run on, each order half of them. */
+const CANCEL_POLL_ROUNDS = 6;
 
 /** A signed-in device: what it signs requests with, and which key it is. */
 interface Issuer
@@ -322,6 +328,81 @@ describe.skipIf(!dbAvailable)('Device link', () =>
         return approved;
     }
 
+    /** How many backends of this database are waiting on a lock. */
+    async function lockWaiters(): Promise<number>
+    {
+        const [row] = await getTestDb().execute<{ waiting: number }>(sql`
+            SELECT count(*)::int AS waiting FROM pg_stat_activity
+            WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0
+        `);
+
+        return row!.waiting;
+    }
+
+    /** Yield until `waiters` backends wait on a lock, or every request in `pending` has answered. */
+    async function untilWaiting(waiters: number, pending: Promise<Response>[]): Promise<void>
+    {
+        let answered = 0;
+        pending.forEach(request => request.finally(() =>
+        {
+            answered += 1;
+        }));
+
+        while (answered < pending.length && await lockWaiters() < waiters)
+        {
+            await new Promise(resolve => setImmediate(resolve));
+        }
+    }
+
+    /**
+     * Send `first`, then `second`, while a second connection holds the account's
+     * `users` row: each is sent once the one before it waits on the row, and the
+     * row is released once both wait — so they take the account lock in that
+     * order, with no timer deciding it. The holder is released in a `finally`.
+     */
+    async function queuedOnAccountLock(
+        accountId: number,
+        first: () => Response | Promise<Response>,
+        second: () => Response | Promise<Response>,
+    ): Promise<[Response, Response]>
+    {
+        let release!: () => void;
+        const released = new Promise<void>(resolve =>
+        {
+            release = resolve;
+        });
+        let locked!: () => void;
+        const holding = new Promise<void>(resolve =>
+        {
+            locked = resolve;
+        });
+
+        const holder = getTestDb().transaction(async tx =>
+        {
+            await tx.select({ id: users.id }).from(users).where(eq(users.id, accountId)).for('update');
+            locked();
+            await released;
+        });
+
+        await holding;
+        const pending: Promise<Response>[] = [];
+
+        try
+        {
+            pending.push(Promise.resolve(first()));
+            await untilWaiting(1, pending);
+            pending.push(Promise.resolve(second()));
+            await untilWaiting(2, pending);
+        }
+        finally
+        {
+            release();
+            await holder;
+        }
+
+        return [await pending[0], await pending[1]];
+    }
+
     describe('state table', () =>
     {
         it('R1 issue answers a handle, a XXXX-XXXX code and a five-minute expiry, bound to the issuing key', async () =>
@@ -546,6 +627,17 @@ describe.skipIf(!dbAvailable)('Device link', () =>
             expect(await readLink(link.linkId)).toMatchObject({ status: 'denied', deniedReason: 'refused' });
         });
 
+        it('R10 deny on an approved link is 409 — the answer given stands, and the device collects', async () =>
+        {
+            const { issuer, link, device } = await approvedLink();
+
+            await expectError(await deny(link.linkId, issuer), 409, 'DeviceLinkAlreadyHandledError');
+
+            expect((await readLink(link.linkId)).status).toBe('approved');
+            expect((await poll(device.deviceCode)).status).toBe(200);
+            expect(await keysOf(device.keyId)).toHaveLength(1);
+        });
+
         describe('R11 another key or account is answered as if the link did not exist', () =>
         {
             const cases = [
@@ -558,23 +650,31 @@ describe.skipIf(!dbAvailable)('Device link', () =>
                 }],
             ] as const;
 
+            const states = [
+                ['redeemed', () => redeemedLink()],
+                ['approved', () => approvedLink()],
+            ] as const;
+
             for (const [who, stranger] of cases)
             {
-                it(`R11 ${who}: status, confirm, deny and cancel all 404, and nothing moves`, async () =>
+                for (const [state, linkIn] of states)
                 {
-                    const { link, device } = await redeemedLink();
-                    const other = await stranger();
+                    it(`R11 ${who}, ${state}: status, confirm, deny and cancel all 404, and nothing moves`, async () =>
+                    {
+                        const { link, device } = await linkIn();
+                        const other = await stranger();
 
-                    await expectError(await status(link.linkId, other), 404, 'DeviceLinkNotFoundError');
-                    await expectError(await confirm(link.linkId, device.matchNumber, other), 404, 'DeviceLinkNotFoundError');
-                    await expectError(await deny(link.linkId, other), 404, 'DeviceLinkNotFoundError');
-                    await expectError(await cancel(link.linkId, other), 404, 'DeviceLinkNotFoundError');
+                        await expectError(await status(link.linkId, other), 404, 'DeviceLinkNotFoundError');
+                        await expectError(await confirm(link.linkId, device.matchNumber, other), 404, 'DeviceLinkNotFoundError');
+                        await expectError(await deny(link.linkId, other), 404, 'DeviceLinkNotFoundError');
+                        await expectError(await cancel(link.linkId, other), 404, 'DeviceLinkNotFoundError');
 
-                    // Identical to a handle that was never issued.
-                    await expectError(await status(UNKNOWN_LINK_ID, other), 404, 'DeviceLinkNotFoundError');
+                        // Identical to a handle that was never issued.
+                        await expectError(await status(UNKNOWN_LINK_ID, other), 404, 'DeviceLinkNotFoundError');
 
-                    expect((await readLink(link.linkId)).status).toBe('redeemed');
-                });
+                        expect((await readLink(link.linkId)).status).toBe(state);
+                    });
+                }
             }
 
             it('R11 a stranger is not told a dead link is expired either', async () =>
@@ -788,7 +888,7 @@ describe.skipIf(!dbAvailable)('Device link', () =>
             });
         });
 
-        describe('R17 cancel expires a link nobody has been let in by', () =>
+        describe('R17 cancel expires a link nobody has collected', () =>
         {
             it('R17 issued: 200, and the code can no longer be redeemed', async () =>
             {
@@ -813,12 +913,55 @@ describe.skipIf(!dbAvailable)('Device link', () =>
                 await expectError(await confirm(link.linkId, device.matchNumber, issuer), 400, 'DeviceLinkExpiredError');
             });
 
-            it('R17 approved: refused as already handled — a decision is not undone by closing the screen', async () =>
+            it('R17 approved: 200, and the device that was let in collects nothing', async () =>
             {
-                const { issuer, link } = await approvedLink();
+                const { issuer, link, device } = await approvedLink();
+
+                const answer = await cancel(link.linkId, issuer);
+
+                expect(answer.status).toBe(200);
+                expect((await answer.json()).status).toBe('expired');
+                expect((await readLink(link.linkId)).status).toBe('expired');
+                await expectError(await poll(device.deviceCode), 400, 'DeviceLinkExpiredError');
+                await expectError(await status(link.linkId, issuer), 400, 'DeviceLinkExpiredError');
+                expect(await keysOf(device.keyId)).toHaveLength(0);
+            });
+
+            const denials = [
+                ['refused', deniedLink, 403, 'DeviceLinkDeniedError'],
+                ['denied by a wrong pick', mismatchedLink, 400, 'DeviceLinkWrongMatchError'],
+            ] as const;
+
+            for (const [label, arrange, pollStatus, pollCode] of denials)
+            {
+                it(`R17 ${label}: refused as already handled — the row stands, and the device is still told the denial`, async () =>
+                {
+                    const { issuer, link, device } = await arrange();
+                    const before = await readLink(link.linkId);
+
+                    await expectError(await cancel(link.linkId, issuer), 409, 'DeviceLinkAlreadyHandledError');
+
+                    expect(await readLink(link.linkId)).toEqual(before);
+                    await expectError(await poll(device.deviceCode), pollStatus, pollCode);
+                    expect(await keysOf(device.keyId)).toHaveLength(0);
+                });
+            }
+
+            it('R17 consumed: refused as already handled — the collected key still signs', async () =>
+            {
+                const issuer = await signIn();
+                const link = await issue(issuer);
+                const { response, keyPair } = await redeemRaw(link.userCode);
+                const { deviceCode, matchNumber } = await response.json();
+                expect((await confirm(link.linkId, matchNumber, issuer)).status).toBe(200);
+                expect((await poll(deviceCode)).status).toBe(200);
 
                 await expectError(await cancel(link.linkId, issuer), 409, 'DeviceLinkAlreadyHandledError');
-                expect((await readLink(link.linkId)).status).toBe('approved');
+
+                expect((await readLink(link.linkId)).status).toBe('consumed');
+                expect((await keysOf(keyPair.keyId))[0].isActive).toBe(true);
+                const token = generateClientToken({ keyId: keyPair.keyId }, keyPair.privateKey, 'ES256', { expiresIn: '5m' });
+                expect((await post('/_auth/keys/list', {}, `Bearer ${token}`)).status).toBe(200);
             });
         });
 
@@ -935,6 +1078,44 @@ describe.skipIf(!dbAvailable)('Device link', () =>
             }
 
             expect(await keysOf(device.keyId)).toHaveLength(0);
+        });
+
+        it('R17 cancel and poll at once on an approved link: exactly one wins — the key registered or the cancel answered', async () =>
+        {
+            for (let round = 0; round < CANCEL_POLL_ROUNDS; round += 1)
+            {
+                // A fresh account and address per round: confirm, cancel and
+                // redeem are limited to ten a minute.
+                owner = `link-race-${testIndex}-${round}@test.com`;
+                clientIp = `10.4.${testIndex}.${round}`;
+                await createUser(owner);
+                const { issuer, link, device } = await approvedLink();
+                const cancelling = () => cancel(link.linkId, issuer);
+                const polling = () => poll(device.deviceCode);
+                const cancelFirst = round % 2 === 0;
+
+                const [first, second] = await queuedOnAccountLock(
+                    await userIdOf(owner),
+                    cancelFirst ? cancelling : polling,
+                    cancelFirst ? polling : cancelling,
+                );
+                const [cancelled, polled] = cancelFirst ? [first, second] : [second, first];
+
+                if (cancelFirst)
+                {
+                    expect(cancelled.status).toBe(200);
+                    await expectError(polled, 400, 'DeviceLinkExpiredError');
+                    expect((await readLink(link.linkId)).status).toBe('expired');
+                    expect(await keysOf(device.keyId)).toHaveLength(0);
+                }
+                else
+                {
+                    await expectError(cancelled, 409, 'DeviceLinkAlreadyHandledError');
+                    expect(polled.status).toBe(200);
+                    expect((await readLink(link.linkId)).status).toBe('consumed');
+                    expect(await keysOf(device.keyId)).toHaveLength(1);
+                }
+            }
         });
 
         it('the issuer signing out between redeem and confirm makes confirm impossible, even from its own session', async () =>

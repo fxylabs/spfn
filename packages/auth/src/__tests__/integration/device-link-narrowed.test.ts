@@ -4,7 +4,8 @@
  * device-link-step-up.test.ts drives an ordinary link.
  *
  * The rows A-M, A-R4 to A-R6, A-R8, A-B, A-T, A-S1 to A-S3 and B-M of design d175c;
- * A-P, the row the passkey-naming window (#539) makes necessary; and A-S4,
+ * A-P, the row the passkey-naming window (#539) makes necessary; A-K, the
+ * cancel of an approved link (#545); and A-S4,
  * the service's own bound on a lifetime the route's schema already checks.
  * A-R7 (the issuer signs out after confirm) is not here: the verification row
  * it must not find names a key by foreign key, so it cannot exist without the
@@ -19,6 +20,7 @@
  * | M | — | issue and redeem echo the narrowing; `status` `typed`, no `choices`; the poll carries `keyReach` and `keyExpiresAtMillis`; the key held to `opsTokens`, unbound, at the lifetime; its verification the issuer's; issuance 200, the token admitted | a link that narrows nothing, or a narrowed key with no window |
  * | R4 | an ordinary link | `choices` with three; a 90-day full key, no verification row; issuance 403 STEP_UP_REQUIRED | a full key inheriting the issuer's window |
  * | R5 | the wrong number typed | 400 WrongMatch; denied `wrong_match`; the right number then 409; the poll 400 | a typed number allowing a second guess |
+ * | K | the issuer cancels after the number is accepted, before the poll | cancel 200 `expired`; the poll 400 Expired; no key, no verification copied | an approved terminal link the issuer cannot take back (#545) |
  * | R6 | redeemed through `redeem/web`, behind the proxy | 404; the link still `issued`; no pending cookie | a browser session holding a terminal's key |
  * | R8 | a bound account, collected through the RPC proxy | the key unbound, at the lifetime | a bound narrowed key: 24 hours that renewal extends |
  * | B | a bound account, with a `linkIssue` proof | list 200, revoke 200, issuance 403 PASSKEY_PROOF_REQUIRED `opsTokenIssue`; no token row | a narrowed key skipping binding's proof |
@@ -591,6 +593,24 @@ describe.skipIf(!dbAvailable)('a device link narrowed to ops tokens (#524)', () 
         await expectError(await confirm(issuer, issued.linkId, redeemed.matchNumber), 409, 'DeviceLinkAlreadyHandledError');
         await expectError(await poll(redeemed.deviceCode), 400, 'DeviceLinkWrongMatchError');
         expect(await keyRow(keyPair.keyId)).toBeUndefined();
+    });
+
+    it('A-K: the issuer cancels a narrowed link after typing the number — 200, and the terminal\'s poll writes no key and copies no window', async () =>
+    {
+        const issuer = await signIn();
+        await enrol(issuer);
+        const issued = await issue(issuer);
+        const { keyPair, redeemed } = await redeem(issued.userCode);
+        expect((await confirm(issuer, issued.linkId, redeemed.matchNumber)).status).toBe(200);
+
+        const cancelled = await post('/_auth/device/link/cancel', { linkId: issued.linkId }, issuer);
+        expect(cancelled.status).toBe(200);
+        expect(await cancelled.json()).toMatchObject({ status: 'expired', match: 'typed', reach: 'opsTokens' });
+
+        await expectError(await poll(redeemed.deviceCode), 400, 'DeviceLinkExpiredError');
+        expect(await keyRow(keyPair.keyId)).toBeUndefined();
+        expect(await getTestDb().select().from(mfaVerifications)).toHaveLength(1);
+        expect(await verificationOf(issuer.keyId)).toBeDefined();
     });
 
     it('A-R6: a narrowed link\'s code through redeem/web, behind the proxy, is 404 — the link stays issued and no pending cookie is set', async () =>

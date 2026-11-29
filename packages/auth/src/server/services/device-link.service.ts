@@ -13,7 +13,7 @@
  * | --- | --- | --- | --- | --- | --- | --- |
  * | issued | device parked, → redeemed | issued | NotRedeemed | NotRedeemed | → expired | — |
  * | redeemed | NotFound | device + choices | match: → approved; else → denied (wrong_match), WrongMatch | → denied (refused) | → expired | pending |
- * | approved | NotFound | approved | AlreadyHandled | AlreadyHandled | AlreadyHandled | key registered, → consumed |
+ * | approved | NotFound | approved | AlreadyHandled | AlreadyHandled | → expired | key registered, → consumed |
  * | denied (wrong_match) | NotFound | denied | AlreadyHandled | AlreadyHandled | AlreadyHandled | WrongMatch |
  * | denied (refused, or no reason) | NotFound | denied | AlreadyHandled | AlreadyHandled | AlreadyHandled | Denied |
  * | consumed | NotFound | consumed | AlreadyHandled | AlreadyHandled | AlreadyHandled | NotFound |
@@ -340,7 +340,7 @@ function refuseMissedTransition(record: DeviceLinkRecord | null, from: DeviceLin
     throw moved();
 }
 
-/** Confirm, deny and cancel refuse a link the issuer has already decided, the same way. */
+/** Confirm and deny refuse a link the issuer has already decided, the same way. */
 function assertAwaitingDecision(record: DeviceLinkRecord): void
 {
     if (record.status === 'issued')
@@ -721,8 +721,10 @@ async function refuse(record: DeviceLinkRecord, reason: DeviceLinkDeniedReason):
 }
 
 /**
- * The issuer closed its screen before letting anyone in. The link is expired, so
- * a device holding its code — or already showing a match number — is told so.
+ * The issuer closed its screen, or took back a number it accepted, before the
+ * new device collected its key. The link is expired, so a device holding its
+ * code, showing a match number, or approved and not yet polling is told so.
+ * A consumed link is not reached: its key is signed out, not cancelled.
  */
 export async function cancelDeviceLinkService(params: DeviceLinkParams): Promise<DeviceLinkStatusResult>
 {
@@ -732,12 +734,18 @@ export async function cancelDeviceLinkService(params: DeviceLinkParams): Promise
     );
 }
 
-/** The cancel, run in `cancelDeviceLinkService`'s transaction. */
+/**
+ * The cancel, run in `cancelDeviceLinkService`'s transaction. The status is
+ * read under the account lock the poll takes before it spends an approved
+ * link, so a cancel and a collection run one after the other: the later one
+ * finds the link expired or consumed, and the conditional update moves only
+ * what it names.
+ */
 async function cancelIssuedLink(params: DeviceLinkParams): Promise<DeviceLinkStatusResult>
 {
     const record = await lockIssuedLink(params);
 
-    if (record.status !== 'issued' && record.status !== 'redeemed')
+    if (!['issued', 'redeemed', 'approved'].includes(record.status))
     {
         throw new DeviceLinkAlreadyHandledError();
     }

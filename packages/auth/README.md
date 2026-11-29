@@ -395,7 +395,7 @@ routes use `.skip(['auth'])`; the rest require `Authorization: Bearer <client-si
 | `getDeviceLinkStatus` | POST `/_auth/device/link/status` | issuing key | where the link stands; the device and three numbers once redeemed (`match: 'typed'` and none on a narrowed link) |
 | `confirmDeviceLink` | POST `/_auth/device/link/confirm` | issuing key | pick the number the new device shows |
 | `denyDeviceLink` | POST `/_auth/device/link/deny` | issuing key | refuse the new device |
-| `cancelDeviceLink` | POST `/_auth/device/link/cancel` | issuing key | close the link before anyone is let in |
+| `cancelDeviceLink` | POST `/_auth/device/link/cancel` | issuing key | close the link before its key is collected |
 | `pollDeviceLink` | POST `/_auth/device/link/poll` | public | ask whether the issuer picked; the approved answer *is* the login |
 | `passkeyRegisterOptions` | POST `/_auth/passkeys/register/options` | yes | begin enrolling a passkey — see [Passkeys](#passkeys-webauthn) |
 | `passkeyRegisterVerify` | POST `/_auth/passkeys/register/verify` | yes | verify the attestation and keep the credential |
@@ -1327,9 +1327,10 @@ export const authLifecycle = createAuthLifecycle({
 A refused terminal's poll answers **403 `SignInRefusedError`** with `details.code:
 'TERMINAL_OUTSIDE_NETWORK'`, and that poll registers no key. The link is still `approved`, so a
 later poll with the same device code that `admit` accepts — the terminal back inside the network
-— registers it. Refuse and Cancel no longer reach an approved link (409
-`DeviceLinkAlreadyHandledError`); what closes it is its TTL, a new link issued from the same key,
-or the issuing key signing out. `settled` is told `failed`, `reason: 'refused'`, with `reach` and `ip` —
+— registers it. Until then the issuer can cancel it (`cancelDeviceLink`), and the later poll is
+answered 400 `DeviceLinkExpiredError` and registers nothing; Refuse no longer reaches it (409
+`DeviceLinkAlreadyHandledError`). Its TTL, a new link issued from the same key and the issuing key
+signing out close it too. `settled` is told `failed`, `reason: 'refused'`, with `reach` and `ip` —
 the place to alert. An app on the "password plus passkey" recipe that turns `deviceLink` on only
 for its CLI can also refuse `attempt.channel === 'device-link' && attempt.reach === undefined`, so
 no phone comes in by link.
@@ -3722,7 +3723,7 @@ which way in it took. Its key is registered under the issuer's account with chan
 | --- | --- | --- | --- | --- | --- | --- |
 | issued | → redeemed | `issued` | 409 NotRedeemed | 409 NotRedeemed | → expired | — |
 | redeemed | 404 | device + `choices` | right number → approved; wrong → denied (`wrong_match`) + 400 WrongMatch | → denied (`refused`) | → expired | `pending` |
-| approved | 404 | `approved` | 409 AlreadyHandled | 409 AlreadyHandled | 409 AlreadyHandled | login, → consumed |
+| approved | 404 | `approved` | 409 AlreadyHandled | 409 AlreadyHandled | → expired | login, → consumed |
 | denied (`wrong_match`) | 404 | `denied` | 409 AlreadyHandled | 409 AlreadyHandled | 409 AlreadyHandled | 400 WrongMatch |
 | denied (`refused`) | 404 | `denied` | 409 AlreadyHandled | 409 AlreadyHandled | 409 AlreadyHandled | 403 Denied |
 | consumed | 404 | `consumed` | 409 AlreadyHandled | 409 AlreadyHandled | 409 AlreadyHandled | 404 |
@@ -3967,17 +3968,23 @@ Then it follows the link's `status`:
 |---|---|---|
 | `issued` | the code, large; a countdown to `expiresAtMillis`; "Type it into your terminal. Never read this code to anyone — nobody, support included, needs it." | long-polls `status` |
 | `redeemed` | "A terminal used the code:" its `deviceName`, `platform`, `fingerprintPrefix` and `redeemedAtMillis`; a two-digit box with no prefill and no autocomplete; **Let it in** and **Refuse**; "Type only the number your own terminal shows; never one someone tells you. If your terminal shows an error and no number, press Refuse." | Let it in: `confirm` with the typed number as `choice` — on 403 `STEP_UP_REQUIRED` it steps up and sends the same number again. Refuse: `deny`. |
-| `approved` | "The terminal is in for at most" `keyLifetimeMillis` ", and every token it issues is listed and announced." | polls until `consumed` |
+| `approved` | "The terminal is in for at most" `keyLifetimeMillis` ", and every token it issues is listed and announced."; **Cancel** | polls until `consumed`. Cancel: `cancel` — the terminal collects nothing. |
 | `denied` | after a wrong number: "That is not your terminal's number. Nothing was let in." After Refuse: "Refused." | — |
 | `status` answers 400 `DeviceLinkExpiredError` | "The code ran out. Nothing was let in." | — |
 
-**What the page cannot do: take a link back once the number was accepted.** Refuse works only
-while the link is `redeemed`. Once `confirm` accepted the number the link is `approved`, and `deny`
-and `cancel` both answer 409 `DeviceLinkAlreadyHandledError`. What closes an approved link before
-its terminal collects it is its TTL, a new link issued from the same browser, or that browser
-signing out. A terminal whose sign-in the [`signIn` guard](#the-sign-in-guard-signin) refused
-finds the link still approved, as the [recipe](#recipe--a-terminal-only-from-inside-the-apps-network)
-says.
+**What the page can take back once the number was accepted, and what it cannot.** Once `confirm`
+accepted the number the link is `approved`, and until the terminal's poll collects the key,
+`cancel` takes it back: the link is `expired`, the terminal's next poll answers 400
+`DeviceLinkExpiredError` and registers no key, and `status` answers expired as after any cancel.
+A cancel and the terminal's poll arriving together are judged one after the other under the
+account lock: either the cancel answers 200 and nothing is registered, or the key is registered
+and the cancel answers 409 `DeviceLinkAlreadyHandledError`. Refuse (`deny`) answers only the
+question still open, and stays 409 on an approved link. What the page cannot take back is a
+link the terminal already collected (`consumed`): `cancel` answers 409 and the key stays; it
+ends by signing that key out ([Registered devices](#registered-devices-key-management)). A
+terminal whose sign-in the [`signIn` guard](#the-sign-in-guard-signin) refused finds the link
+still approved, as the [recipe](#recipe--a-terminal-only-from-inside-the-apps-network) says —
+the page can cancel it.
 
 ### Registered devices (key management)
 

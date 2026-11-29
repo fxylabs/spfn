@@ -12,6 +12,7 @@
  * | I1 | issue → a cookie-less browser redeems → status, confirm → the browser polls | SESSION set; `getAuthSession` with that jar answers the issuer; the key is the issuer's, platform `web` |
  * | I2 | I1, but the jar carries a second redeem's pending cookie when it polls the first | 401 mismatch; `getAuthSession` is anonymous |
  * | I3 | device-code login: start → approve → poll, the browser through the chain | as I1's last two |
+ * | I4 | I1 to the confirm, then the issuer cancels → the browser polls | 400 expired; no SESSION; `getAuthSession` is anonymous; the issuer's key the only one on the account |
  * | A6 | a `/web` route called on the mounted router, no proxy: (a) no key, (b) an oversize `publicKey`, (c) a valid key with `platform: 'ios'` | (a), (b) answer as the mobile route does; (c) 200, and the key lands as `web` |
  * | A7 | one IP, within a minute: 6 calls to the mobile route, then 5 to its `/web` twin | the 11th is 429 — one bucket per pair |
  *
@@ -322,6 +323,26 @@ describe.skipIf(!dbAvailable)('a web browser as the new device (#143)', () =>
         expect(session.body.userId).toBe(userId);
 
         await expectWebKeyOnAccount(issuer, jar.get(COOKIE_NAMES.SESSION_KEY_ID)!);
+    });
+
+    it('I4 a browser whose approved link the issuer cancels collects nothing on its poll, and stays signed out', async () =>
+    {
+        const issuer = await signIn();
+        const jar = new Map<string, string>();
+        const { link, deviceCode, matchNumber } = await redeemedInBrowser(issuer, jar);
+
+        await confirmOnIssuer(issuer, link.linkId, matchNumber);
+        await issuerCall('/_auth/device/link/cancel', { linkId: link.linkId }, issuer);
+
+        const polled = await browser('/_auth/device/link/poll', { deviceCode }, jar);
+        expect(polled.status).toBe(400);
+        expect(polled.body.__type).toBe('DeviceLinkExpiredError');
+        expect(jar.has(COOKIE_NAMES.SESSION)).toBe(false);
+
+        expect((await sessionOf(jar)).status).toBe(401);
+
+        const { keys } = await issuerCall<{ keys: { keyId: string }[] }>('/_auth/keys/list', {}, issuer);
+        expect(keys.map(key => key.keyId)).toEqual([issuer.keyId]);
     });
     /** A key a caller with no proxy sends, as the mobile SDK makes one. */
     function clientKey(): Record<string, string>
