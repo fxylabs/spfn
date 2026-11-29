@@ -9,9 +9,12 @@
  *
  * Try it against a running server:
  *
- *   spfn ops token issue --name demo --scopes 'example:read'
- *   spfn ops list --app http://localhost:8790 --token <token>
- *   spfn ops call countExamples --app http://localhost:8790 --token <token>
+ *   spfn ops token issue --name demo --scopes example:read --app http://localhost:8890
+ *   spfn ops list --app http://localhost:8890 --token <token>
+ *   spfn ops call countExamples --app http://localhost:8890 --token <token>
+ *
+ * The first one sends you to the app's terminal link page (/admin/terminal) to let the
+ * CLI in; see the example's README.
  */
 
 import { createOpsRouter, opsRoute } from '@spfn/core/ops';

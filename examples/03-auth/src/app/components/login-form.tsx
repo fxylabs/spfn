@@ -1,7 +1,10 @@
 'use client';
 
 import { authApi } from '@spfn/auth';
+import { InvalidCredentialsError } from '@spfn/auth/errors';
 import { useState } from 'react';
+
+type LoginResult = Awaited<ReturnType<typeof authApi.login.call>>;
 
 /**
  * Email + password login form.
@@ -12,7 +15,7 @@ import { useState } from 'react';
  * A full navigation (not router.push) follows so Server Components re-read the
  * fresh session.
  */
-export function LoginForm({ redirectTo = '/dashboard' }: { redirectTo?: string })
+export function LoginForm({ returnPath }: { returnPath: string })
 {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
@@ -27,12 +30,15 @@ export function LoginForm({ redirectTo = '/dashboard' }: { redirectTo?: string }
 
         try
         {
-            await authApi.login.call({ body: { email, password } });
-            window.location.assign(redirectTo);
+            const result = await authApi.login.call({ body: { email, password } });
+
+            window.location.assign(nextPathOf(result, returnPath));
         }
-        catch
+        catch (error)
         {
-            setError('Sign-in failed. Check the email and password (seeded admin: see .env.server).');
+            setError(error instanceof InvalidCredentialsError
+                ? 'Wrong email or password (seeded admin: see .env.server).'
+                : 'Something went wrong. Try again.');
             setPending(false);
         }
     }
@@ -71,4 +77,24 @@ export function LoginForm({ redirectTo = '/dashboard' }: { redirectTo?: string }
             </button>
         </form>
     );
+}
+
+/**
+ * Where a sign-in goes next, the return path carried along: a second step to the
+ * confirm page, a required password change or second factor to the security page,
+ * and otherwise straight back.
+ */
+function nextPathOf(result: LoginResult, returnPath: string): string
+{
+    if (result.mfaRequired && result.challenge)
+    {
+        return `/auth/mfa?${new URLSearchParams({ challenge: result.challenge.secret, returnUrl: returnPath })}`;
+    }
+
+    if (result.passwordChangeRequired || result.secondFactorEnrolmentRequired)
+    {
+        return `/account/security?${new URLSearchParams({ returnUrl: returnPath })}`;
+    }
+
+    return returnPath;
 }

@@ -4,6 +4,9 @@
 # which stays tracked and is what the README points an agent at.
 /AGENTS.md
 /CLAUDE.md
+# Dev servers write them into an example's directory too
+examples/*/AGENTS.md
+examples/*/CLAUDE.md
 
 # Dependencies
 node_modules
