@@ -1332,9 +1332,16 @@ these commands carries a secret, and `token issue` carries an administrator's pa
 the key a terminal page let in.
 `http` is accepted only against `localhost`, `127.0.0.1` and `::1`, where there is no
 network to listen on. A URL with a base path (`https://example.com/api`) is kept whole:
-both the ops calls and the administrator sign-in go through it.
+both the ops calls and the administrator sign-in go through it. Whitespace around the URL —
+a trailing space or `\r` an env file supplies — is removed before it is checked; nothing else
+about it is rewritten. A `--app` or `--token` that is empty once trimmed is a flag not given:
+the next source is read. A URL carrying a user name or a password is refused, and printed
+without them; so is one that does not parse, without what stands before an `@` in its
+authority.
 
-The ops token resolves `--token` → `SPFN_OPS_TOKEN` → macOS keychain, and its lifecycle is
+The ops token resolves `--token` → `SPFN_OPS_TOKEN` → macOS keychain, without the whitespace
+around it. A token that still holds a character an HTTP header cannot carry (a control
+character other than tab, DEL, or one past U+00FF) is refused, naming where it came from, never its value. Its lifecycle is
 managed with:
 
 ```bash
@@ -1474,9 +1481,17 @@ every check `spfn ops` makes: the manifest's shape, each command's path staying 
 `<namespace>/`, module and command metadata, and path parameters that would decode into a dot
 segment. `appUrl` must be https (`http` only against a loopback host) — refused when the
 client is created, with a thrown `Error`. A manifest request that does not answer 200
-throws a `SurfaceManifestError` carrying the `status`. The library prints nothing and does
-not load the CLI's terminal stack; `spfn ops` is this client on `/_ops` with its own
-printer.
+throws a `SurfaceManifestError` carrying the `status`. Every failure the client foresaw — that
+refusal, an app the network could not reach (`No answer from the app at <appUrl> (<the
+network's reason>).`), an answer that could not be read — broken off, or encoded wrongly
+(`The answer from the app at <appUrl> could not be read (<the reason>).`), an answer that is not a manifest, a path parameter that
+does not fit — is a `SurfaceClientError` (`SurfaceManifestError` is one), its message
+terminal-safe, so a caller can print it as it is. A network failure keeps `fetch`'s rejection
+as its `cause`; it is one whose cause is an error other than a `TypeError` or undici's
+`UND_ERR_INVALID_ARG` — what `fetch` refuses to send (a URL it cannot parse, a header it
+cannot carry) is one of those two and is thrown as it is, like anything else the client throws: a bug. The library prints nothing
+and does not load the CLI's terminal stack; `spfn ops` is this client on `/_ops` with its own
+printer, which prints a `SurfaceClientError` as `❌ <message>`, exit 1.
 
 The `spfn` package has an `exports` map: `spfn` (the CLI's index), `spfn/surface`, and
 `spfn/package.json`. No other path inside the package is importable.

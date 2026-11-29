@@ -2237,6 +2237,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@spfn/auth` that reads `SPFN_AUTH_TERMINAL_LINK_PATH`, by setting it and deploying the page.
   The sentence is the same whatever sent the CLI to the password (a server without the terminal
   read, the `deviceLink` channel off, `offered: false`). Nothing else in the password path moves.
+- **spfn: `spfn ops modules`, `list` and `call` print a failure they have words for, not a stack
+  trace (#550).** A manifest refused (401/403, 404, any other status), an app that cannot be reached,
+  an answer that is not a manifest, the call's own request getting no answer, and a path parameter
+  that is missing, empty or a dot segment reached the binary's last resort, which printed
+  `Error: Error: The app refused the ops token …` with seven frames of install paths. They now print
+  `❌ <words>`, exit 1, the way `spfn ops token` prints its own. A failure of the network reads
+  `No answer from the app at <appUrl> (<the network's reason>).`, or, for an answer that cannot be
+  read after the request was sent — broken off, or encoded wrongly — `The answer from the app at
+  <appUrl> could not be read (<the reason>).` — `fetch failed` and `terminated` said nothing. The reason is the cause's message, or
+  where that is empty (`localhost` on `::1` and `127.0.0.1`, both refused) the reasons its `errors`
+  carry, each once, or its code; it and the app URL have control characters replaced. Only the
+  network's failures are worded this way: a rejection whose cause is a `TypeError` — `Invalid URL`,
+  a request `fetch` would not send — or undici's `UND_ERR_INVALID_ARG` refusal to build one keeps
+  its trace. The surface client marks these failures with
+  a new export, `SurfaceClientError` from `spfn/surface` (`SurfaceManifestError` now extends it); an
+  error of any other class is a bug in the CLI and keeps its trace. For library callers of
+  `spfn/surface`: a network failure now rejects with a `SurfaceClientError` instead of `fetch`'s
+  `TypeError`, which it keeps as `cause`.
+
+  Three ordinary mistakes no longer reach `fetch`. Whitespace around `--app` / `SPFN_OPS_APP` is
+  removed before the URL is checked, for every `spfn ops` command, `spfn ops token` included —
+  `new URL()` ignored it, and the path was joined after it; nothing else about the URL is rewritten.
+  A `--app` empty once trimmed is a flag not given, as `--token` is: `SPFN_OPS_APP` is read, where
+  it stopped with "No app URL". An app URL carrying a user name or a password is refused, printed
+  without them. The ops token — from `--token`, `SPFN_OPS_TOKEN` or the keychain — loses the
+  whitespace around it (the `\r` an env file leaves) and is refused, naming where it came from, if
+  it still holds a character an HTTP header cannot carry: a control character other than tab, DEL,
+  or one past U+00FF, the set Node's `fetch` refuses as it builds the request. Before, `fetch`
+  refused both with a trace that quoted the password or `Bearer <token>`. An app URL that does not
+  parse is still refused as `Invalid app URL: …`, by `spfn ops` and by `createSurfaceClient`, but no
+  longer prints what stands before an `@` in its authority.
+
 - **spfn: `spfn ops token` reads the sign-in's answer instead of taking any 2xx for a session
   (#525).** `issue`, `list` and `revoke` posted the password to `/_auth/login` and treated every
   answer that was not an error as signed in. An account with a second factor is answered 202

@@ -24,6 +24,7 @@ import { defineSurface } from '@spfn/core/surface';
 import { fetchOpsManifest } from '../../utils/ops/client.js';
 import { buildCommandPath } from '../command-path.js';
 import { createSurfaceClient, SurfaceManifestError } from '../client.js';
+import { SurfaceClientError } from '../index.js';
 import type { SurfaceWarning } from '../manifest-trust.js';
 
 const SURFACE_DIR = fileURLToPath(new URL('..', import.meta.url));
@@ -263,6 +264,12 @@ describe('refusals', () =>
         }
     });
 
+    it('U4 — an app URL that does not parse is refused without the password typed into it', () =>
+    {
+        expect(() => createSurfaceClient({ appUrl: 'https://u:s3cret@app example', namespace: '/_app', token: 't' }))
+            .toThrow(/^Invalid app URL: https:\/\/app example$/);
+    });
+
     it.each(['app', '/_app/', '/', '/_a%70p', '/:x'])('refuses the namespace %j', (namespace) =>
     {
         expect(() => createSurfaceClient({ appUrl: 'https://app.example', namespace, token: 't' }))
@@ -276,6 +283,17 @@ describe('refusals', () =>
         expect(() => buildCommandPath(command, {}, {}, '/_app'))
             .toThrow(/^Refusing command path "\/_ops\/signups" because it .*outside \/_app\//);
         expect(buildCommandPath(command, {}, { limit: '5' }, '/_ops')).toBe('/_ops/signups?limit=5');
+    });
+
+    it('L1 — a foreseen failure is a SurfaceClientError that spfn/surface exports', async () =>
+    {
+        // A caller tells the client's worded failures from its own bugs by this
+        // class; without the export it has nothing to test against.
+        vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(
+            new TypeError('fetch failed', { cause: new Error('getaddrinfo ENOTFOUND app.example') }));
+        const client = createSurfaceClient({ appUrl: 'https://app.example', namespace: '/_app', token: 't' });
+
+        await expect(client.manifest()).rejects.toBeInstanceOf(SurfaceClientError);
     });
 });
 
