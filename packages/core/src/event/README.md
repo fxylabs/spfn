@@ -122,8 +122,9 @@ await serverStarted.emit();   // emit() takes no argument when there is no schem
 ```
 
 `emit` is typed off the payload: `() => Promise<void>` for void events, `(payload) =>
-Promise<void>` otherwise. Handlers run via `Promise.allSettled` — see
-[error isolation](#error-isolation).
+Promise<void>` otherwise. Handlers run via `Promise.allSettled`: a handler that fails — an
+`async` one that rejects or an ordinary one that throws — is logged as `Event handler error`,
+the other handlers still run, and `emit` resolves.
 
 ---
 
