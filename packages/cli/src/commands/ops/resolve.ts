@@ -48,9 +48,18 @@ function assertTransportSafe(parsed: URL, appUrl: string): void
     process.exit(1);
 }
 
+/**
+ * The app URL every `spfn ops` command talks to, as given.
+ *
+ * Surrounding whitespace — a trailing space or `\r` an env file supplies — is
+ * removed before the check: `new URL()` ignores it, but each request's path is
+ * joined onto the string itself, so a URL checked with it would be sent with
+ * the space in its middle. Nothing else is rewritten; a base path, a trailing
+ * slash and the host's case are kept as given.
+ */
 export function resolveAppUrl(options: OpsTargetOptions): string
 {
-    const appUrl = options.app ?? process.env.SPFN_OPS_APP;
+    const appUrl = (options.app ?? process.env.SPFN_OPS_APP)?.trim();
 
     if (!appUrl)
     {

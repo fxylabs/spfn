@@ -119,8 +119,8 @@ describe('spfn ops — a failure in words', () =>
         return new TypeError('fetch failed', { cause: new Error(reason) });
     }
 
-    /** Run `spfn ops <argv>`; a rejection other than the exit is what reaches the last resort. */
-    async function ran(...argv: string[]): Promise<{ code: number | undefined; output: string }>
+    /** Run `spfn ops <argv>` against the app at `app`; a rejection other than the exit reaches the last resort. */
+    async function ranAt(app: string, ...argv: string[]): Promise<{ code: number | undefined; output: string }>
     {
         const printed: unknown[] = [];
         const record = (...args: unknown[]) =>
@@ -136,10 +136,15 @@ describe('spfn ops — a failure in words', () =>
         // Commander keeps a parsed --param on the command for its next parse.
         opsCommand.commands.find(command => command.name() === 'call')?.setOptionValue('param', {});
 
-        const exited = await opsCommand.parseAsync([...argv, '--app', APP, '--token', 'spfn_ops_x'], { from: 'user' })
+        const exited = await opsCommand.parseAsync([...argv, '--app', app, '--token', 'spfn_ops_x'], { from: 'user' })
             .then(() => undefined, (error: unknown) => (error instanceof Exited ? error : Promise.reject(error)));
 
         return { code: exited?.code, output: printed.join('\n') };
+    }
+
+    async function ran(...argv: string[]): Promise<{ code: number | undefined; output: string }>
+    {
+        return await ranAt(APP, ...argv);
     }
 
     function expectWords({ code, output }: { code: number | undefined; output: string }, line: string): void
@@ -222,5 +227,16 @@ describe('spfn ops — a failure in words', () =>
 
         await expect(ran('list')).rejects.toBe(unsent);
         expect(process.exit).not.toHaveBeenCalled();
+    });
+
+    it('A1 — --app with surrounding whitespace reaches the same request as without', async () =>
+    {
+        // An env file can supply the trailing space or `\r`; the path is joined onto the string.
+        const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => answer(200, JSON.stringify(MANIFEST)));
+
+        expect((await ranAt(` ${APP}/api \r`, 'list')).code).toBeUndefined();
+        expect((await ranAt(`${APP}/api`, 'list')).code).toBeUndefined();
+
+        expect(fetched.mock.calls.map(([url]) => url)).toEqual([`${APP}/api/_ops/_manifest`, `${APP}/api/_ops/_manifest`]);
     });
 });
