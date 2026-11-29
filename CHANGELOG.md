@@ -2994,6 +2994,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This is new only relative to an older lockfile. A fresh install of spfn 0.4.0-beta.1 already
   resolves esbuild 0.27.7 and builds this way.
 
+- **@spfn/auth: a visitor with no session cookie is signed out, not an error (#548).**
+  `getAuthSessionData()` always asked the backend, and answered `null` only for the key-refused
+  family; a request carrying no credential is answered `UnauthorizedError`, which is not in it, so
+  a server component calling the helper for a visitor who never signed in threw, and the page
+  answered 500 (`RequireAuth`, `RequireRole` and `RequirePermission` read the cookie first and never
+  met it — the README's own enrolment layout, which calls the helper before `<RequireAuth>`, did).
+  The helper now begins with the guards' local read, `getSession()`: no session cookie, or one that
+  does not unseal, answers `null` without a request to the backend. `getUserRole`,
+  `getUserPermissions`, `hasAnyRole` and `hasAnyPermission` resolve through it and answer `null`,
+  `[]`, `false` and `false`. Everything else is as it was: the key-refused family is `null`,
+  renewal is `'renewal-required'`, and with a readable cookie a 5xx, an unreachable backend, the
+  guard timeout and a rate limit are thrown. Not BREAKING: `null` was already in the return type;
+  a caller that caught the exception to redirect still compiles and now takes its `null` branch.
+
 ### Changed
 
 - **BREAKING: route modules are ES modules in codegen**, as they already are in `spfn dev` and `spfn build`.
