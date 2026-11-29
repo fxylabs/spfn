@@ -5,7 +5,7 @@
  */
 
 import chalk from 'chalk';
-import { transportRefusalOf } from '../../surface/transport.js';
+import { transportRefusalOf, withoutUserinfo } from '../../surface/transport.js';
 import { keychainSupported, loadOpsToken } from '../../utils/ops/keychain.js';
 
 export interface OpsTargetOptions
@@ -91,7 +91,7 @@ export function resolveAppUrl(options: OpsTargetOptions): string
     }
     catch
     {
-        console.error(chalk.red(`❌ Invalid app URL: ${appUrl}`));
+        console.error(chalk.red(`❌ Invalid app URL: ${withoutUserinfo(appUrl)}`));
         process.exit(1);
     }
 

@@ -100,6 +100,23 @@ describe('resolveAppUrl', () =>
         expect(() => resolveAppUrl({ app: 'not a url' })).toThrow(Exited);
     });
 
+    it.each(['https://u:s3cret@app example/api', 'https://u:pa@s3cret@app example', 'https:\\\\u:s3cret@app example', 'https:u:s3cret@app example'])(
+        'U2 — an app URL that does not parse is printed without what stands before an @ in its authority (%s)',
+        (url) =>
+        {
+            expect(() => resolveAppUrl({ app: url })).toThrow(Exited);
+            expect(printed()).toContain('❌ Invalid app URL: https:');
+            expect(printed()).toContain('app example');
+            expect(printed()).not.toContain('s3cret');
+        },
+    );
+
+    it('U3 — an app URL that does not parse and names no one is printed whole, as before', () =>
+    {
+        expect(() => resolveAppUrl({ app: 'https://app example/a@b' })).toThrow(Exited);
+        expect(printed()).toContain('❌ Invalid app URL: https://app example/a@b');
+    });
+
     it('refuses when no app was named at all', () =>
     {
         expect(() => resolveAppUrl({})).toThrow(Exited);

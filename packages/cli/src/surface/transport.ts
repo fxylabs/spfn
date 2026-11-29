@@ -50,6 +50,21 @@ function parseAppUrl(appUrl: string): URL | null
     }
 }
 
+/**
+ * An app URL that does not parse, as it may be shown: without what stands
+ * between its scheme and an `@` in its authority.
+ *
+ * A URL that parses is shown from its parts; one that does not cannot be taken
+ * apart, so a user name and password typed into it would be printed whole.
+ * The authority starts after the slashes or backslashes following the scheme —
+ * the URL parser skips any number of either for http(s) — and runs to its last
+ * `@` before a `/`, `\`, `?` or `#`.
+ */
+export function withoutUserinfo(appUrl: string): string
+{
+    return appUrl.replace(/^([A-Za-z][A-Za-z0-9+.-]*:[/\\]*)[^/\\?#]*@/, '$1');
+}
+
 /** Throw unless `appUrl` is an absolute https URL, or http against loopback. */
 export function assertTransportSafe(appUrl: string): void
 {
@@ -57,7 +72,7 @@ export function assertTransportSafe(appUrl: string): void
 
     if (url === null)
     {
-        throw new Error(`Invalid app URL: ${appUrl}`);
+        throw new Error(`Invalid app URL: ${withoutUserinfo(appUrl)}`);
     }
 
     const refusal = transportRefusalOf(url);

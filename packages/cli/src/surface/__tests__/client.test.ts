@@ -264,6 +264,12 @@ describe('refusals', () =>
         }
     });
 
+    it('U4 — an app URL that does not parse is refused without the password typed into it', () =>
+    {
+        expect(() => createSurfaceClient({ appUrl: 'https://u:s3cret@app example', namespace: '/_app', token: 't' }))
+            .toThrow(/^Invalid app URL: https:\/\/app example$/);
+    });
+
     it.each(['app', '/_app/', '/', '/_a%70p', '/:x'])('refuses the namespace %j', (namespace) =>
     {
         expect(() => createSurfaceClient({ appUrl: 'https://app.example', namespace, token: 't' }))

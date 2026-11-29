@@ -2259,12 +2259,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Three ordinary mistakes no longer reach `fetch`. Whitespace around `--app` / `SPFN_OPS_APP` is
   removed before the URL is checked, for every `spfn ops` command, `spfn ops token` included —
   `new URL()` ignored it, and the path was joined after it; nothing else about the URL is rewritten.
-  An app URL carrying a user name or a password is refused, printed without them, and the ops token
-  — from `--token`, `SPFN_OPS_TOKEN` or the keychain — loses the whitespace around it (the `\r` an
-  env file leaves) and is refused, naming where it came from, if it still holds a character an HTTP
-  header cannot carry — a control character other than tab, DEL, or one past U+00FF: the set
-  Node's `fetch` refuses as it builds the request. Before, `fetch` refused both with a trace that quoted the password or
-  `Bearer <token>`.
+  An app URL carrying a user name or a password is refused, printed
+  without them. The ops token — from `--token`, `SPFN_OPS_TOKEN` or the keychain — loses the
+  whitespace around it (the `\r` an env file leaves) and is refused, naming where it came from, if
+  it still holds a character an HTTP header cannot carry: a control character other than tab, DEL,
+  or one past U+00FF, the set Node's `fetch` refuses as it builds the request. Before, `fetch`
+  refused both with a trace that quoted the password or `Bearer <token>`. An app URL that does not
+  parse is still refused as `Invalid app URL: …`, by `spfn ops` and by `createSurfaceClient`, but no
+  longer prints what stands before an `@` in its authority.
 
 - **spfn: `spfn ops token` reads the sign-in's answer instead of taking any 2xx for a session
   (#525).** `issue`, `list` and `revoke` posted the password to `/_auth/login` and treated every

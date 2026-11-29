@@ -1335,7 +1335,8 @@ network to listen on. A URL with a base path (`https://example.com/api`) is kept
 both the ops calls and the administrator sign-in go through it. Whitespace around the URL —
 a trailing space or `\r` an env file supplies — is removed before it is checked; nothing else
 about it is rewritten. A URL carrying a user name or a password is refused, and printed
-without them.
+without them; so is one that does not parse, without what stands before an `@` in its
+authority.
 
 The ops token resolves `--token` → `SPFN_OPS_TOKEN` → macOS keychain, without the whitespace
 around it. A token that still holds a character an HTTP header cannot carry (a control
