@@ -3,6 +3,21 @@ import type { NextConfig } from 'next';
 const nextConfig: NextConfig = {
     reactCompiler: true,
 
+    async headers()
+    {
+        return [
+            {
+                // The terminal link page shows a code and takes a number: no other site
+                // may frame it to draw over either, and no cache may keep the code.
+                source: '/admin/terminal',
+                headers: [
+                    { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+                    { key: 'Cache-Control', value: 'no-store' },
+                ],
+            },
+        ];
+    },
+
     async rewrites()
     {
         return [

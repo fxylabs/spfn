@@ -2,7 +2,7 @@
 title: "Tutorial: Full-Stack Auth"
 navTitle: Tutorial
 order: 2
-description: Clear the first gate between a prototype and a product — build sign-in with @spfn/core and @spfn/auth, from seeded admin to social login and layout guards.
+description: Clear the first gate between a prototype and a product — build sign-in with @spfn/core and @spfn/auth, from seeded admin to social login and pages that protect themselves.
 ---
 
 ## Why start with auth
@@ -22,13 +22,14 @@ A Next.js app with a real SPFN backend and working authentication:
 
 - an **admin account seeded from env** at boot,
 - a **login page** — email/password for the admin, **Google social login** for everyone else,
-- a **signed-in dashboard** guarded by `RequireAuth`,
-- an **admin-only area** guarded by `RequireRole`,
+- a **signed-in dashboard** and an **admin-only area**, each page checking its visitor itself
+  and sending a signed-out one to sign in — and back again afterwards,
 
-with every screen guard living in a Next.js **layout file**, so nested pages inherit
-protection automatically. The finished code is
+with one small function every protected page calls with its own path. The finished code is
 [`examples/03-auth`](https://github.com/fxylabs/spfn/tree/main/examples/03-auth) — every
-snippet below is taken from it.
+snippet below is taken from it, with its styling left out. The example goes on past this
+tutorial, to a second factor and the page a terminal is let in from; its README walks through
+them.
 
 ## 1. Create the project
 
@@ -59,59 +60,90 @@ Auth wires into an SPFN app at exactly four places. Miss one and you get 401s or
 missing tables — check all four.
 
 **① Server lifecycle** — validates auth env before the DB connects, then seeds
-admin accounts and initializes RBAC once it's ready (`src/server/server.config.ts`):
+admin accounts and initializes RBAC once it's ready. Shortened from
+`src/server/server.config.ts`: the doc comment and the `configureAuth` call that makes Battle.net
+a link-only provider are left out; `USER_SETTINGS` is the one per-person setting the example
+declares, and `createAuthLifecycle()` alone is enough for this tutorial:
 
 ```ts
+import { Type } from '@sinclair/typebox';
 import { defineServerConfig } from '@spfn/core/server';
-import { createAuthLifecycle } from '@spfn/auth/server';
+import { createAuthLifecycle, defineUserSettings } from '@spfn/auth/server';
 import { appRouter } from '@/server/router';
+
+const USER_SETTINGS = defineUserSettings([
+    {
+        key: 'notifications.digest',
+        schema: Type.Union([Type.Literal('daily'), Type.Literal('weekly'), Type.Literal('off')]),
+        default: 'daily',
+    },
+]);
 
 export default defineServerConfig()
     .routes(appRouter)
-    .lifecycle(createAuthLifecycle())
+    .lifecycle(createAuthLifecycle({ userSettings: USER_SETTINGS }))
     .build();
 ```
 
 **② Router** — mount the auth routes as a *package* and apply authentication
-*globally* (`src/server/router.ts`):
+*globally*. Shortened from `src/server/router.ts`: its doc comments are left out. `opsRouter`
+mounts the `spfn ops` surface, which [Prototype to Production](./prototype-to-production.md)
+covers; this tutorial needs `authRouter` alone:
 
 ```ts
 import { defineRouter } from '@spfn/core/route';
 import { authRouter, authenticate } from '@spfn/auth/server';
+import { getRoot } from './routes/root';
 import { getMe } from './routes/me';
-import { listExamples, createExample } from './routes/examples';
+import { listExamples, getExample, createExample, updateExample, deleteExample } from './routes/examples';
+import { opsRouter } from './routes/ops';
 
-export const appRouter = defineRouter({ getMe, listExamples, createExample })
-    .packages([authRouter])   // mounts /_auth/* and exposes routes on authApi
-    .use([authenticate]);     // global auth; public routes opt out per-route
+export const appRouter = defineRouter({
+    getRoot,
+    getMe,
+    listExamples,
+    getExample,
+    createExample,
+    updateExample,
+    deleteExample,
+})
+    .packages([authRouter, opsRouter])   // /_auth/* (authApi) + /_ops/* (spfn ops CLI)
+    .use([authenticate]);                // global auth; public routes opt out per-route
 
 export type AppRouter = typeof appRouter;
 ```
 
 Two things people miss here: auth routers register through `.packages([authRouter])`
 — not as a plain route entry — and `.use([authenticate])` protects **everything**,
-so public routes must opt out explicitly:
+so public routes must opt out explicitly. Shortened from `src/server/routes/examples.ts`: the
+route's input schema and its handler's body are left out:
 
 ```ts
 export const listExamples = route.get('/examples')
-    .skip(['auth'])           // public read — no session required
+    .skip(['auth'])   // public read — opt out of global authenticate
     .handler(async (c) => { /* … */ });
 ```
 
-**③ RPC proxy interceptor** — one side-effect import in the proxy route
-(`src/app/api/rpc/[routeName]/route.ts`). Without it every protected call 401s,
-because nothing signs the outbound requests:
+**③ RPC proxy interceptor** — one side-effect import in the proxy route. Without it every
+protected call 401s, because nothing signs the outbound requests. Shortened from
+`src/app/api/rpc/[routeName]/route.ts`: its doc comment is left out, and the comment on the
+first import is new:
 
 ```ts
 import '@spfn/auth/nextjs/api';   // self-registers the auth interceptor — MUST come first
 import { createRpcProxy } from '@spfn/core/nextjs/server';
+import { eventRouteMap } from '@spfn/core/event';
 import { routeMap } from '@/generated/route-map';
 
-export const { GET, POST } = createRpcProxy({ routeMap });
+export const { GET, POST } = createRpcProxy({
+    routeMap: { ...routeMap, ...eventRouteMap },
+});
 ```
 
 No auth route map is merged: the generated `routeMap` carries the routes of every package
-router the app router mounts with `.packages()`, `authRouter`'s included.
+router the app router mounts with `.packages()`, `authRouter`'s included. `eventRouteMap` is
+merged by hand because it is a hand-written constant rather than a mounted router, so nothing
+generates it.
 
 **④ Migrations** — auth ships its tables (users, keys, roles, …) as package
 migrations:
@@ -173,138 +205,261 @@ knowing:
 
 ## 4. The login page
 
-Email/password sign-in is one `authApi` call. The RPC interceptor from step ②
+Email/password sign-in is one `authApi` call. The RPC interceptor from step ③
 does the heavy lifting on success — generates the signing key pair and saves the
 encrypted session cookie. Navigate with a full page load (not `router.push`) so
-Server Components re-read the fresh session (`src/app/components/login-form.tsx`):
+Server Components re-read the fresh session. Where it navigates depends on the answer: a
+sign-in can need a second step, or a password change first, and the page the visitor came
+from rides along as the return path. The sign-in is a press that refuses a second submit in
+the submit event itself, from a ref set by the first, because a disabled button only holds once
+React has drawn it, and a second submit before that would register a second key and, for an
+account with a second factor, open a second challenge. The block below is
+`src/app/components/login-form.tsx` shortened — its doc comments, the inputs' labels and the
+inline styles are left out; the logic is the file's, line for line. `usePress`, `asSubmit` and
+`leaveFor` come from `src/lib/use-press.ts`: copy it from the example.
 
 ```tsx
 'use client';
 
 import { authApi } from '@spfn/auth';
+import { InvalidCredentialsError } from '@spfn/auth/errors';
 import { useState } from 'react';
 
-export function LoginForm({ redirectTo = '/dashboard' }: { redirectTo?: string })
+import { asSubmit, leaveFor, usePress } from '@/lib/use-press';
+
+type LoginResult = Awaited<ReturnType<typeof authApi.login.call>>;
+
+export function LoginForm({ returnPath }: { returnPath: string })
 {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [pending, press] = usePress();
     const [error, setError] = useState<string | null>(null);
 
-    async function submit(event: React.FormEvent)
+    async function signIn()
     {
-        event.preventDefault();
-        try
+        setError(null);
+        const result = await authApi.login.call({ body: { email, password } }).catch((error: unknown) =>
         {
-            await authApi.login.call({ body: { email, password } });
-            window.location.assign(redirectTo);
-        }
-        catch
+            setError(error instanceof InvalidCredentialsError
+                ? 'Wrong email or password (seeded admin: see .env.server).'
+                : 'Something went wrong. Try again.');
+
+            return null;
+        });
+
+        if (result)
         {
-            setError('Sign-in failed. Check the email and password.');
+            await leaveFor(nextPathOf(result, returnPath));
         }
     }
 
     return (
-        <form onSubmit={submit}>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+        <form onSubmit={asSubmit(() => press(signIn))}>
+            <input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+            <input type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
             {error && <p>{error}</p>}
-            <button type="submit">Sign in</button>
+            <button type="submit" disabled={pending}>{pending ? 'Signing in...' : 'Sign in'}</button>
         </form>
+    );
+}
+
+function nextPathOf(result: LoginResult, returnPath: string): string
+{
+    if (result.mfaRequired && result.challenge)
+    {
+        return `/auth/mfa?${new URLSearchParams({ challenge: result.challenge.secret, returnUrl: returnPath })}`;
+    }
+
+    if (result.passwordChangeRequired || result.secondFactorEnrolmentRequired)
+    {
+        return `/account/security?${new URLSearchParams({ returnUrl: returnPath })}`;
+    }
+
+    return returnPath;
+}
+```
+
+The seeded admin from section 3 takes the second branch on its first sign-in: its password
+must change before its session may do anything else, and `/account/security` is where the
+example changes it. Copy that page from the example (`src/app/account/security`), or seed the
+tutorial's admin with the JSON form and `"passwordChangeRequired": false`.
+
+The page itself is a Server Component that reads the return path and hands it to the form.
+Next.js hands a repeated `?returnUrl=` over as an array, which is no return path; `returnPathOf`
+(next section) takes a string that `isSafeReturnPath` accepts, and the fallback otherwise.
+Shortened from `src/app/login/page.tsx`: the doc comment, the inline styles, the sections
+around the two sign-ins and the line above the social buttons are left out:
+
+```tsx
+import { LoginForm } from '@/app/components/login-form';
+import { OAuthLoginButtons } from '@/app/components/oauth-login-buttons';
+import { returnPathOf } from '@/lib/protect-page';
+
+export const dynamic = 'force-dynamic';
+
+interface LoginPageProps
+{
+    searchParams: Promise<{ returnUrl?: string | string[] }>;
+}
+
+export default async function LoginPage({ searchParams }: LoginPageProps)
+{
+    const returnPath = returnPathOf((await searchParams).returnUrl, '/dashboard');
+
+    return (
+        <main>
+            <h1>Sign in</h1>
+            <LoginForm returnPath={returnPath} />
+            <OAuthLoginButtons returnPath={returnPath} />
+        </main>
     );
 }
 ```
 
-The page itself is a Server Component that bounces already-signed-in users
-(`src/app/login/page.tsx`):
-
-```tsx
-import { redirect } from 'next/navigation';
-import { getSession } from '@spfn/auth/nextjs/server';
-import { LoginForm } from '@/app/components/login-form';
-
-export const dynamic = 'force-dynamic';
-
-export default async function LoginPage()
-{
-    if (await getSession())
-    {
-        redirect('/dashboard');
-    }
-
-    return <LoginForm />;
-}
-```
+It does not send a visitor who looks signed in away: `getSession()` only unseals the cookie,
+and a cookie the backend has since refused would send the visitor back to the page that sent
+them here, and round again.
 
 > Email/password **registration** needs the verification-code flow
 > (`/_auth/verify-code`) and a mail/SMS provider, so this tutorial registers normal
 > users through social login instead.
 
-## 5. The signed-in screen — RequireAuth in a layout
+## 5. The signed-in screen — a page that protects itself
 
-Guard the *layout*, not each page — everything under `/dashboard` inherits it
-(`src/app/dashboard/layout.tsx`):
+A page checks its visitor before it renders anything, and passes its own path along so the
+visitor comes back after signing in. A layout cannot do that: it is given no request path,
+and it is not rendered again when the visitor moves between the pages beneath it. The check
+every protected page shares is one small function. Shortened from `src/lib/protect-page.ts`:
+the doc comments are left out, and the one on `resolvesRequirements` cut to a line:
 
-```tsx
-import { RequireAuth } from '@spfn/auth/nextjs/server';
-import type { ReactNode } from 'react';
+```ts
+import { redirect } from 'next/navigation';
+import { getAuthSessionData, isSafeReturnPath } from '@spfn/auth/nextjs/server';
 
-export default function DashboardLayout({ children }: { children: ReactNode })
+type Session = Exclude<Awaited<ReturnType<typeof getAuthSessionData>>, null | 'renewal-required'>;
+
+interface ProtectOptions
 {
-    return <RequireAuth redirectTo="/login">{children}</RequireAuth>;
+    resolvesRequirements?: boolean;   // true only on the page that resolves them
+}
+
+export async function protectPage(path: string, { resolvesRequirements = false }: ProtectOptions = {}): Promise<Session>
+{
+    const session = await getAuthSessionData();
+    const back = `?returnUrl=${encodeURIComponent(path)}`;
+
+    if (session === null)
+    {
+        redirect(`/login${back}`);
+    }
+
+    if (session === 'renewal-required')
+    {
+        redirect(`/auth/renew${back}`);
+    }
+
+    // Both lead to the security page, which takes the password first
+    if (!resolvesRequirements && (session.passwordChangeRequired || session.secondFactorEnrolmentRequired))
+    {
+        redirect(`/account/security${back}`);
+    }
+
+    return session;
+}
+
+export function returnPathOf(returnUrl: string | string[] | undefined, fallback: string): string
+{
+    return typeof returnUrl === 'string' && isSafeReturnPath(returnUrl) ? returnUrl : fallback;
 }
 ```
 
-Inside, protected API calls are safe without any per-page checks
-(`src/app/dashboard/page.tsx`):
+`getAuthSessionData()` asks the backend, so it is a live check: `null` is a visitor with no
+readable cookie or one the backend refused; `'renewal-required'` a session bound to a passkey
+whose key ran out. A backend that is down throws, so the app's error page renders and nobody
+is sent to sign in by an outage.
+
+The dashboard calls it first; after it, protected API calls are safe. Shortened from
+`src/app/dashboard/page.tsx`: the doc comment is left out, the page's markup is cut to its one
+line about the visitor, and with it go the sign-out button, the connected accounts and the
+links to the admin area and the home page:
 
 ```tsx
 import { api } from '@/lib/api-client';
+import { protectPage } from '@/lib/protect-page';
 
 export const dynamic = 'force-dynamic';
 
 export default async function DashboardPage()
 {
-    const me = await api.getMe.call({});   // protected route — session guaranteed by the layout
+    await protectPage('/dashboard');
 
-    return <p>Signed in as {me.email} (role: {me.role})</p>;
+    const me = await api.getMe.call({});   // protected route — the page's own check came first
+
+    return <p>Signed in as {me.email ?? me.username ?? me.id} (role: <code>{me.role}</code>)</p>;
 }
 ```
 
-`getMe` on the server side reads the authenticated user with `getAuth(c)`:
+`getMe` on the server side reads the authenticated user with `getAuth(c)`, and the linked
+social accounts from `socialAccountsRepository` — never their tokens. Shortened from
+`src/server/routes/me.ts`: the doc comment and the comment on `connections` are left out:
 
 ```ts
 import { route } from '@spfn/core/route';
-import { getAuth } from '@spfn/auth/server';
+import { getAuth, socialAccountsRepository } from '@spfn/auth/server';
 
 export const getMe = route.get('/me')
     .handler(async (c) =>
     {
-        const { user, userId, role } = getAuth(c);
+        const { user, userId, role, locale } = getAuth(c);
+        const socialAccounts = await socialAccountsRepository.findByUserId(Number(userId));
 
-        return { id: userId, email: user.email, role };
+        return {
+            id: userId,
+            email: user.email,
+            username: user.username,
+            role,
+            locale,
+            connections: socialAccounts.map(account => ({
+                provider: account.provider,
+                providerHandle: account.providerHandle,
+            })),
+        };
     });
 ```
 
-## 6. The admin area — RequireRole in a layout
+## 6. The admin area — a role the page checks itself
 
-Same pattern, role-gated (`src/app/admin/layout.tsx`):
+Same check, then the role. Shortened from `src/app/admin/page.tsx`: the doc comments are left
+out, each answer's markup is cut to its one line, and with it goes the link to the terminal
+page (`/admin/terminal`) and back to the dashboard:
 
 ```tsx
-import { RequireRole } from '@spfn/auth/nextjs/server';
-import type { ReactNode } from 'react';
+import Link from 'next/link';
+import { protectPage } from '@/lib/protect-page';
 
-export default function AdminLayout({ children }: { children: ReactNode })
+export const dynamic = 'force-dynamic';
+
+const ADMIN_ROLES = ['admin', 'superadmin'];
+
+export default async function AdminPage()
 {
-    return <RequireRole roles={['admin', 'superadmin']} redirectTo="/dashboard">{children}</RequireRole>;
+    const role = (await protectPage('/admin')).role?.name;
+
+    if (!role || !ADMIN_ROLES.includes(role))
+    {
+        return <p>This area is for administrators. <Link href="/dashboard">← Dashboard</Link></p>;
+    }
+
+    return <p>🔐 You are here because the page&apos;s own check found one of {ADMIN_ROLES.join(', ')} (your role: {role}).</p>;
 }
 ```
 
-`roles` is an OR match on **exact role names** — `superadmin` does *not* imply
-`admin`, so list both when either should pass (the env-seeded admin is
-`superadmin`). Signed-out visitors go to `/login`; signed-in users without a
-matching role go to `redirectTo`. A `fallback` prop renders in place instead of
-redirecting, and `RequirePermission` does the same for fine-grained permissions.
+The match is on **exact role names** — `superadmin` does *not* imply `admin`, so list both
+when either should pass (the env-seeded admin is `superadmin`). Signed-out visitors go to
+`/login?returnUrl=%2Fadmin`; a signed-in visitor without the role is told the area is not for
+them, rather than sent to sign in again, which would change nothing. A permission is checked
+the same way, on `session.permissions` (each `{ name }`).
 
 ## 7. Social login — Google
 
@@ -327,20 +482,31 @@ SPFN_AUTH_GOOGLE_CLIENT_SECRET=<client secret>
 (GitHub, Kakao, Naver, and Apple are built in the same way — `SPFN_AUTH_GITHUB_*`,
 `SPFN_AUTH_KAKAO_*` etc.; more providers plug in via the OAuth provider registry.)
 
-The login button asks the backend for Google's auth URL and follows it:
+A login button asks the backend for its provider's auth URL, carrying the return path along,
+and follows it. Shortened from `src/app/components/oauth-login-buttons.tsx`: the block is the
+function a button calls, cut out of the component; the provider list, the state `startLogin`
+sets, the listing of configured providers and the buttons are left out:
 
 ```tsx
-'use client';
-
-import { authApi } from '@spfn/auth';
-
-async function startLogin()
+async function startLogin(provider: DemoProvider)
 {
-    const { authUrl } = await authApi.getProviderOAuthUrl.call({
-        params: { provider: 'google' },
-        body: { returnUrl: '/' },
-    });
-    window.location.assign(authUrl);
+    setPending(provider);
+    setStatus(`Starting ${provider} login...`);
+
+    try
+    {
+        const { authUrl } = await authApi.getProviderOAuthUrl.call({
+            params: { provider },
+            body: { returnUrl: returnPath },
+        });
+
+        window.location.assign(authUrl);
+    }
+    catch
+    {
+        setPending(null);
+        setStatus(`Could not start ${provider} login. Check credentials and callback URL settings.`);
+    }
 }
 ```
 
@@ -366,13 +532,14 @@ pnpm spfn:dev        # or spfn:server / spfn:next in two terminals
 
 Then walk the same loop this example was verified with:
 
-1. Open `/dashboard` signed out → `RequireAuth` redirects to `/login`.
-2. Sign in with `admin@example.com` / the seeded password → back on `/dashboard`,
-   showing your email and `superadmin` role via the protected `getMe` call.
-3. Open `/admin` → `RequireRole` lets the seeded admin through.
-4. Sign out (`authApi.logout`) → `/dashboard` bounces to `/login` again.
-5. Sign in with Google → `/dashboard` works, `/admin` redirects back — a
-   `user`-role account in an admin-only area.
+1. Open `/dashboard` signed out → the page sends you to `/login?returnUrl=%2Fdashboard`.
+2. Sign in with `admin@example.com` / the seeded password → `/account/security`, where the
+   seeded account changes its password first (section 4); then on to `/dashboard`, showing your email and
+   `superadmin` role via the protected `getMe` call.
+3. Open `/admin` → its own check lets the seeded admin through.
+4. Sign out (`authApi.logout`) → `/dashboard` sends you to sign in again.
+5. Sign in with Google → `/dashboard` works, `/admin` says the area is for administrators —
+   a `user`-role account in an admin-only area.
 
 ## Where next
 

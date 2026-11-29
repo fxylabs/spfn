@@ -11,12 +11,28 @@ exactly what auth wires in — four small edits and one protected route.
 - **A protected route** (`src/server/routes/me.ts`) reading the user via `getAuth(c)`.
 - **Session-aware UI** (`src/app/page.tsx`) using `getSession()` in a Server Component.
 - **Admin seeding from env** (`SPFN_AUTH_ADMIN_EMAIL`/`_PASSWORD` in `.env.server`) — the
-  account is created on boot with the `superadmin` role.
+  account is created on boot with the `superadmin` role, and must change its password before its
+  session may do anything else.
 - **A login page** (`src/app/login/page.tsx`): email/password form for seeded accounts
-  (`authApi.login` — the interceptor saves the session cookie) plus the OAuth buttons.
-- **Layout guards**: `/dashboard` wraps its children in `RequireAuth`
-  (`src/app/dashboard/layout.tsx`), `/admin` in `RequireRole roles={['admin','superadmin']}`
-  (`src/app/admin/layout.tsx`) — nested pages inherit protection, no per-page checks.
+  (`authApi.login` — the interceptor saves the session cookie) plus the OAuth buttons. It takes
+  `?returnUrl=` and carries it on: a sign-in that needs a second step goes to the confirm page, one
+  that must change its password to the security page, each with the return path.
+- **Pages that protect themselves**: each protected page begins with
+  `protectPage('<its own path>')` (`src/lib/protect-page.ts`), which reads the session with
+  `getAuthSessionData()` and sends a visitor it cannot serve to sign in, to renew a bound session,
+  or to the security page — with `?returnUrl=` the page's path, so the visitor comes back. What
+  the page needs beyond that (a role, a permission) it checks itself, and refuses by rendering.
+  No layout guards: a layout is given no request path, so it cannot say where to come back to.
+- **The second step** (`src/app/auth/mfa`): the confirm page an account with a second factor
+  reaches when it signs in on a new device — from the password sign-in and from both OAuth flows,
+  at `/auth/mfa`, the default `SPFN_AUTH_MFA_CONFIRM_PATH`.
+- **A security page** (`src/app/account/security`): the password change a seeded administrator
+  must make first, then an authenticator app (TOTP — the secret as text and as an `otpauth:` link,
+  no QR library) with its recovery codes shown once, then on to the return path.
+- **The terminal link page** (`src/app/admin/terminal`): where `spfn ops token issue` sends an
+  administrator to let the CLI in — the press that issues the link, every state of the link and its
+  controls, each refusal, the step-up prompt (`src/app/components/step-up-prompt.tsx`) when the
+  second factor was proved too long ago, and the response headers `next.config.ts` sets for it.
 - The full `authApi` surface (register / login / session / logout / …) mounted at `/_auth/*`.
 - **Real Apple, Google, Kakao, and Naver OAuth buttons**, provider-status detection, callback finalization, and logout.
 
@@ -68,14 +84,68 @@ pnpm spfn:next
 ```
 
 Open `http://localhost:3890`: the examples list (public) renders immediately and the session
-banner shows which social providers are configured. Then walk the auth loop:
+banner shows which social providers are configured.
 
-1. `/dashboard` signed out → `RequireAuth` redirects to `/login`.
-2. Sign in with the seeded admin (`SPFN_AUTH_ADMIN_EMAIL` / `_PASSWORD` from `.env.server`)
-   → `/dashboard` shows your email and role via the protected `getMe` call.
-3. `/admin` → `RequireRole` lets `admin`/`superadmin` through; a social-login `user` is
-   sent back to `/dashboard`.
-4. Sign out → `/dashboard` bounces to `/login` again.
+### Walk-through: from the seeded administrator to a terminal with an ops token
+
+1. **`/admin/terminal` signed out** → the page sends you to `/login?returnUrl=%2Fadmin%2Fterminal`.
+   `/dashboard` and `/admin` do the same with their own paths.
+2. **Sign in** with the seeded admin (`SPFN_AUTH_ADMIN_EMAIL` / `_PASSWORD` from `.env.server`).
+   The account must change its password, so the sign-in goes to
+   `/account/security?returnUrl=%2Fadmin%2Fterminal`; until the change, every other page sends you
+   there too.
+3. **Change the password.** The page then offers an authenticator app.
+4. **Enrol.** Add the key to an authenticator app (type it, or open the `otpauth:` link on a device
+   that has one), type the code it shows, and write down the ten recovery codes: they are shown this
+   once. **I have written them down** goes on to `/admin/terminal`. The example does not require a
+   second factor (`secondFactor` is not set), so **Not now** skips it — but then nothing asks for one
+   below, and the step-up paths have nothing to ask.
+5. **`/admin`** → its own check finds the `superadmin` role and links to the terminal page. A
+   social-login `user` is told the area is not for it.
+6. **Let a terminal in.** In a terminal, from this directory:
+
+   ```bash
+   pnpm spfn ops token issue --name demo --scopes example:read --app http://localhost:8890
+   ```
+
+   The CLI reads the page's URL from the backend (`SPFN_AUTH_TERMINAL_LINK_PATH`, set in
+   `.env.server`), prints `http://localhost:3890/admin/terminal` and asks for a code — it asks for no
+   password. On the page press **Let a terminal in**: it shows a code. Type the code into the
+   terminal; the terminal shows a two-digit number, and the page shows the terminal that used the
+   code and a box. Type the terminal's number on the page and press **Let it in**. The terminal is
+   let in for at most the step-up window (10 minutes), issues the token, prints it once and signs
+   itself out; the page says the terminal has its key.
+7. **Use the token** against the example's ops route:
+
+   ```bash
+   export SPFN_OPS_TOKEN=<the token>
+   pnpm spfn ops list --app http://localhost:8890
+   pnpm spfn ops call countExamples --app http://localhost:8890
+   ```
+8. **Sign out and in again.** The account now has a second factor and the browser holds a new key,
+   so the sign-in goes to `/auth/mfa`, asks for a code (or a recovery code), and comes back to the
+   return path.
+
+**Trying the step-up paths by hand.** The terminal page asks for the second factor again (the step-up
+prompt) when this browser proved it more than `SPFN_AUTH_MFA_STEP_UP_MINUTES` ago — at **Let a
+terminal in**, and again at **Let it in**. Ten minutes is long to wait, so set a short window in
+`.env.server` and restart `pnpm spfn:server`:
+
+```bash
+SPFN_AUTH_MFA_STEP_UP_MINUTES=0.5   # fractional minutes are read: 30 seconds
+```
+
+It shortens more than the prompt: the window caps how long a terminal's key may live, so the page
+offers the terminal at most those 30 seconds, and the terminal's own window — the browser's step-up
+carried over — closes with it, so a token issued after it answers `STEP_UP_REQUIRED`. It shortens
+every other sensitive change of an enrolled account the same way (a password change, signing out
+every device, changing the second factor). Remove it when you are done.
+
+**Redis shared with another app.** Server-sent events fan out over the cache's pub/sub channels,
+whose default prefix (`spfn:sse:`) every SPFN app shares: an app on one Redis with another sets its
+own `SPFN_SSE_CHANNEL_PREFIX` in `.env.server` (the server warns at boot while it is on the default);
+an app with its own `CACHE_URL` needs nothing. The example runs without Redis too — leave
+`CACHE_URL` empty.
 
 Programmatic login is one call — the interceptor generates keys and saves the session cookie:
 
@@ -100,8 +170,10 @@ Auth secrets are split by audience (see `packages/auth/README.md`):
 - `.env.local` — the Next.js process: `SPFN_AUTH_SESSION_SECRET` (≥32 chars, validated),
   `SPFN_API_URL`, `NEXT_PUBLIC_SPFN_APP_URL`
 - `.env.server` — the SPFN server only: `NODE_ENV`, `SPFN_LOG_LEVEL`, `DATABASE_URL`,
-  `CACHE_URL`, verification/token-encryption secrets, the admin seed account, provider
-  credentials (Google, Kakao, Naver, GitHub, Apple)
+  `CACHE_URL`, verification/token-encryption secrets (the token keyring also encrypts the TOTP
+  secret), the admin seed account, `SPFN_AUTH_TERMINAL_LINK_PATH` (the terminal link page — it ships
+  with the page, because setting it tells every terminal the page exists), provider credentials
+  (Google, Kakao, Naver, GitHub, Apple)
 
 ## End-to-end social login (Google · Kakao · Naver)
 
@@ -142,8 +214,10 @@ in `next.config.ts`; `/auth/callback` then finalizes the encrypted session cooki
 
 Restart `pnpm spfn:server` after changing `.env.server`; keep `pnpm spfn:next` running in the
 other terminal. A configured button becomes enabled on the home page. After provider consent, a
-successful test returns to `/auth/callback`, stores the SPFN session, redirects to `/`, and
-displays the internal user ID with a sign-out button.
+successful test returns to `/auth/callback`, stores the SPFN session and redirects to the return
+path: from the home page to `/`, which displays the internal user ID with a sign-out button; from
+`/login`, to the page that sent you there. An account with a second factor stops at `/auth/mfa`
+on the way.
 
 Naver does not provide a verified-email claim. The example therefore creates/links the account by
 Naver's provider user ID and does not automatically attach its email to an existing SPFN account.

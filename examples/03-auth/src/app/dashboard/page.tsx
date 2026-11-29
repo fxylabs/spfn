@@ -2,15 +2,18 @@ import Link from 'next/link';
 import { api } from '@/lib/api-client';
 import { LogoutButton } from '@/app/components/logout-button';
 import { ConnectedAccounts } from '@/app/components/connected-accounts';
+import { protectPage } from '@/lib/protect-page';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * The signed-in home. `RequireAuth` in the layout already guaranteed a session,
- * so `api.getMe` (a protected route) is safe to call directly.
+ * The signed-in home. The page's own check comes first, so by `api.getMe` (a protected
+ * route) the visitor is signed in and may use the app.
  */
 export default async function DashboardPage()
 {
+    await protectPage('/dashboard');
+
     const me = await api.getMe.call({});
 
     return (
@@ -29,7 +32,7 @@ export default async function DashboardPage()
 
             <p style={{ marginTop: '1.5rem', color: '#666' }}>
                 <Link href="/admin">Admin area</Link> — only the <code>admin</code>/<code>superadmin</code> roles
-                get in; everyone else is sent back here by <code>RequireRole</code>.
+                get in; everyone else is told the area is not for them.
             </p>
             <p style={{ color: '#666' }}>
                 <Link href="/">← Public home</Link>

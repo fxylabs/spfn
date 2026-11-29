@@ -15,7 +15,8 @@ const PROVIDERS: Array<{ id: DemoProvider; label: string; color: string; textCol
 
 const DEMO_PROVIDER_IDS: readonly string[] = PROVIDERS.map(provider => provider.id);
 
-export function OAuthLoginButtons()
+/** `returnPath` is where the sign-in lands — after the confirm page, when the account has a second factor. */
+export function OAuthLoginButtons({ returnPath = '/' }: { returnPath?: string })
 {
     const [enabled, setEnabled] = useState<DemoProvider[]>([]);
     // Link-only providers are connected from the dashboard, never signed in with.
@@ -53,7 +54,7 @@ export function OAuthLoginButtons()
         {
             const { authUrl } = await authApi.getProviderOAuthUrl.call({
                 params: { provider },
-                body: { returnUrl: '/' },
+                body: { returnUrl: returnPath },
             });
 
             window.location.assign(authUrl);

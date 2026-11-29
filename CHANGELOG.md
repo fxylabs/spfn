@@ -11,6 +11,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **examples/03-auth: the second step, enrolment and the terminal link page, with pages that
+  protect themselves (#552).** The example showed sign-in and two guarded pages and none of the
+  path that lets a terminal into an administrator session, and its own walk-through broke for the
+  administrator it seeds: the seed requires a password change, and the example had nowhere to make
+  one. It now has the sign-in's second step at `/auth/mfa` (the password and OAuth sign-ins alike),
+  a security page at `/account/security` (the required password change, then TOTP enrolment with
+  its recovery codes shown once, then on to the return path), a step-up prompt, and the terminal
+  link page at `/admin/terminal` with every state, control and refusal the auth README's table
+  gives, served with `frame-ancestors 'none'` and `no-store`; `.env.server.example` declares it
+  with `SPFN_AUTH_TERMINAL_LINK_PATH`. The page guards are gone from the example: `/dashboard`,
+  `/admin` and the new pages each call `protectPage(<own path>)`, which reads
+  `getAuthSessionData()` and sends a visitor to sign in, to renew, or to the security page with
+  `?returnUrl=`; the sign-in page and form carry that path on. The pages were written from the
+  READMEs alone. The example's README walks from the seeded administrator to `spfn ops token issue`
+  and the token used against its ops route; the tutorial quotes the new sign-in form, sign-in page
+  and page checks in place of the two layouts. `src/server/routes/ops.ts` names the example's port
+  (`8890`) in its three commands, and the root `.gitignore` ignores the `AGENTS.md` and `CLAUDE.md`
+  a dev server writes into an example's directory. No package changes.
 - **@spfn/auth: the app names its terminal link page (#524).** A terminal could not learn where
   the app's page for letting it in was: a link starts in the browser, and the one public read,
   `GET /_auth/channels`, answers one boolean per channel. An app now declares the page with
