@@ -66,8 +66,7 @@ async function SecondFactorStep({ returnPath, mayWait }: { returnPath: string; m
     return (
         <>
             <p style={{ marginTop: 0 }}>Add an authenticator app: signing in on a new device, and letting a terminal in, will then ask for its code.</p>
-            <TotpEnrolment returnPath={returnPath} />
-            {mayWait && returnPath !== SELF && <p style={{ color: '#666' }}><a href={returnPath}>Not now</a></p>}
+            <TotpEnrolment returnPath={returnPath} notNowPath={mayWait && returnPath !== SELF ? returnPath : null} />
         </>
     );
 }

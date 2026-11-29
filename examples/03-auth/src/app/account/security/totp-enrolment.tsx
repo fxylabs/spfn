@@ -14,12 +14,19 @@ import { usePress } from '@/lib/use-press';
 
 type Retry = () => Promise<void>;
 
+interface TotpEnrolmentProps
+{
+    returnPath: string;
+    /** Where **Not now** leads, offered only before enrolment starts; null when there is no going on without it. */
+    notNowPath: string | null;
+}
+
 /**
  * TOTP enrolment: a secret to add to an authenticator app, its first code, then the
  * recovery codes, shown this once. Only after the visitor says they are written down
  * does the page go on to `returnPath`.
  */
-export function TotpEnrolment({ returnPath }: { returnPath: string })
+export function TotpEnrolment({ returnPath, notNowPath }: TotpEnrolmentProps)
 {
     const [pending, setPending] = useState<{ secret: string; otpauthUri: string } | null>(null);
     const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
@@ -108,6 +115,7 @@ export function TotpEnrolment({ returnPath }: { returnPath: string })
             <>
                 {problem && <p style={{ color: '#dc2626' }}>{problem}</p>}
                 <button disabled={pressed} onClick={() => press(start)} style={{ padding: '0.6rem 0.75rem', fontWeight: 600 }}>Set up an authenticator app</button>
+                {notNowPath && <p style={{ color: '#666' }}><a href={notNowPath}>Not now</a></p>}
             </>
         );
     }
