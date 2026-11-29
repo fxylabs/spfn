@@ -851,9 +851,11 @@ export class DeviceLinkNotRedeemedError extends ConflictError
 /**
  * Device Link Already Handled Error (409)
  *
- * Thrown when the issuer confirms, denies or cancels a link that was already
- * approved, denied or collected. A decision on a device is made once; this is
- * also what the loser of two concurrent decisions is told.
+ * Thrown when the issuer confirms or denies a link that is already approved,
+ * denied or collected, and when it cancels one that is already denied or
+ * collected — an approved link nobody has collected yet can still be
+ * cancelled. A decision on a device is made once; this is also what the loser
+ * of two concurrent decisions is told.
  */
 export class DeviceLinkAlreadyHandledError extends ConflictError
 {
