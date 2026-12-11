@@ -12,10 +12,26 @@
  */
 
 import type { Context } from 'hono';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import { env } from '@spfn/auth/config';
 import { getClientIp, type RateLimitDimension } from '@spfn/core/middleware';
 import { normalizeEmail } from '../helpers/email';
 import { getOptionalAuth } from '../helpers/context';
+import { getIdentityPiiConfig } from './identity-pii';
+
+function rateLimitEmailDimension(prefix: string, rawEmail: string): string
+{
+    const normalized = normalizeEmail(rawEmail);
+    if (!getIdentityPiiConfig())
+    {
+        return `${prefix}:${normalized}`;
+    }
+
+    const secret = env.SPFN_AUTH_VERIFICATION_TOKEN_SECRET || env.SPFN_AUTH_SESSION_SECRET || 'spfn-auth-rate-limit';
+    const digest = createHmac('sha256', secret).update(normalized).digest('hex');
+
+    return `${prefix}-h1:${digest}`;
+}
 
 interface KeyOptions
 {
@@ -41,10 +57,15 @@ function accountKey(body: Record<string, unknown>): string | undefined
     // fresh budget per capitalization of the address being attacked.
     if (typeof body.email === 'string' && body.email.trim())
     {
-        return `email:${normalizeEmail(body.email)}`;
+        return rateLimitEmailDimension('email', body.email);
     }
     if (typeof body.phone === 'string' && body.phone.trim())
     {
+        if (getIdentityPiiConfig() && body.phone.includes('@'))
+        {
+            return rateLimitEmailDimension('phone', body.phone);
+        }
+
         return `phone:${body.phone.trim()}`;
     }
 
@@ -58,10 +79,20 @@ function targetKey(body: Record<string, unknown>): string | undefined
         return undefined;
     }
 
-    const type = typeof body.targetType === 'string' ? body.targetType : 'target';
-    const value = type === 'email' ? normalizeEmail(body.target) : body.target.trim();
+    const rawType = typeof body.targetType === 'string' && body.targetType.trim()
+        ? body.targetType.trim()
+        : 'target';
+    const normalizedType = rawType.toLowerCase();
+    if (normalizedType === 'email')
+    {
+        return rateLimitEmailDimension('email', body.target);
+    }
+    if (getIdentityPiiConfig() && body.target.includes('@'))
+    {
+        return rateLimitEmailDimension('target', body.target);
+    }
 
-    return `${type}:${value}`;
+    return `${rawType}:${body.target.trim()}`;
 }
 
 /**

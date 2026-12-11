@@ -68,6 +68,13 @@ import {
 } from '@/server/lib/password-change-guard';
 import { configurePasswordRule, passwordRule, resetPasswordRuleForTests } from '@/server/lib/password-rule';
 import { configurePasskeyHook, passkeyHook, resetPasskeyHookForTests } from '@/server/lib/passkey-hook';
+import {
+    configureIdentityPii,
+    getIdentityPiiConfig,
+    resetIdentityPiiConfig,
+    type IdentityPiiPort,
+} from '@/server/lib/identity-pii';
+import { backfillIdentityPiiEmails } from '@/server/services/identity-pii-migration.service';
 import { getOneTimeTokenManager, initOneTimeTokenManager } from '@/server/lib/one-time-token';
 import { defineUserSettings } from '@/server/lib/user-settings/define';
 import { defineProfileFields } from '@/server/lib/profile-fields';
@@ -129,6 +136,8 @@ const MISSPELT: [string, () => unknown, string][] = [
     ['configurePasswordChange', () => configurePasswordChange({ admitt: async () => undefined } as never), 'passwordChange.admitt is not an option'],
     ['configurePasskeyHook', () => configurePasskeyHook({ enroled: async () => undefined } as never), 'passkey.enroled is not an option'],
     ['configurePasswordRule', () => configurePasswordRule({ validat: () => [] } as never), 'password.validat is not an option'],
+    ['configureIdentityPii', () => configureIdentityPii({ port: {} as IdentityPiiPort, strictTokenOnli: true } as never), 'identityPii.strictTokenOnli is not an option'],
+    ['backfillIdentityPiiEmails', () => backfillIdentityPiiEmails({ batchsize: 50 } as never), 'backfillIdentityPiiEmails.batchsize is not an option'],
     ['configureAuth', () => configureAuth({ oauthEmailMatchh: 'reject' } as never), 'configureAuth.oauthEmailMatchh is not an option'],
     ['configureAuth: csrf', () => configureAuth({ csrf: { mod: 'enforce' } } as never), 'configureAuth: csrf.mod is not an option'],
     ['configureAuth: oauthProviders', () => configureAuth({ oauthProviders: { kakoa: { signIn: false } } } as never), 'configureAuth: oauthProviders.kakoa is not a provider'],
@@ -169,6 +178,14 @@ const ADMIT_A = async () => undefined;
 const ADMIT_B = async () => undefined;
 const VALIDATE_A = () => [];
 const VALIDATE_B = () => [];
+const DUMMY_PII_PORT: IdentityPiiPort = {
+    formatUserActorId: id => `user:${id}`,
+    parseUserActorId: id => id ?? null,
+    lookupDigestForAuthEmail: async () => Buffer.alloc(32),
+    protectAccountEmail: async () => ({ subjectId: 'sub_1', emailToken: 'val_e_0123456789abcdefghjkmnpqrs', lookupDigest: Buffer.alloc(32) }),
+    openAccountEmailForSend: async () => null,
+    destroyAccountSubject: async () => ({ destructionRecordId: 1, destroyedTokens: [] }),
+};
 
 /** A server with `guard` on GET /, every request signed in as an admin. */
 function guarded(guard: { handler: (c: never, next: never) => unknown }): Hono
@@ -263,6 +280,12 @@ const GETTER: [string, string, unknown[], object, (options: never) => unknown][]
         configurePasswordRule(options);
 
         return passwordRule()?.validate;
+    }],
+    ['configureIdentityPii', 'backfillBatchSize', [50, 200], { port: DUMMY_PII_PORT }, (options) =>
+    {
+        configureIdentityPii(options);
+
+        return getIdentityPiiConfig()?.backfillBatchSize;
     }],
     ['configureAuth', 'oauthEmailMatch', ['reject', 'attach'], {}, (options) =>
     {
@@ -378,6 +401,7 @@ describe('every reader reads through the shared rule (#477)', () =>
         resetPasswordChangeGuardForTests();
         resetPasskeyHookForTests();
         resetPasswordRuleForTests();
+        resetIdentityPiiConfig();
         configureDeviceAuth();
         configureDeviceLink();
         configureAuthorizationServer(undefined);

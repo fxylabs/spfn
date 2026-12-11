@@ -20,6 +20,8 @@ const {
     passkeysRepository,
     deviceAuthorizationsRepository,
     deviceLinksRepository,
+    passwordResetTokensRepository,
+    signupLinkTokensRepository,
     socialAccountsRepository,
     userProfilesRepository,
     userSettingsRepository,
@@ -60,6 +62,13 @@ const {
     },
     deviceLinksRepository: {
         expireAllLiveByUserId: vi.fn(async () => []),
+    },
+    passwordResetTokensRepository: {
+        deleteAllByUserId: vi.fn(async () => 0),
+    },
+    signupLinkTokensRepository: {
+        deleteByEmail: vi.fn(async () => 0),
+        deleteByLookupDigestAndEmail: vi.fn(async () => []),
     },
     socialAccountsRepository: {
         deleteAllByUserId: vi.fn(async () => 0),
@@ -107,6 +116,8 @@ vi.mock('../../server/repositories', () => ({
     passkeysRepository,
     deviceAuthorizationsRepository,
     deviceLinksRepository,
+    passwordResetTokensRepository,
+    signupLinkTokensRepository,
     socialAccountsRepository,
     userProfilesRepository,
     userSettingsRepository,
@@ -610,12 +621,14 @@ describe('account-deletion.service', () =>
             );
             expect(setAccountDeletion).toHaveBeenCalledWith(user.id, 'deleted', { from: 'pending', reason: expect.any(String) });
             expect(socialAccountsRepository.deleteAllByUserId).toHaveBeenCalledWith(user.id);
+            expect(passwordResetTokensRepository.deleteAllByUserId).toHaveBeenCalledWith(user.id);
             expect(keysRepository.deleteAllByUserId).toHaveBeenCalledWith(user.id);
             // Passkeys go with the other credentials — an anonymized row must
             // not keep one that still names this account to an authenticator.
             expect(passkeysRepository.deleteAllByUserId).toHaveBeenCalledWith(user.id);
             // Settings go with the profile fields the anonymization clears (#161).
             expect(userSettingsRepository.deleteAllByUserId).toHaveBeenCalledWith(user.id);
+            expect(signupLinkTokensRepository.deleteByEmail).toHaveBeenCalledWith(user.email);
             expect(verificationCodesRepository.deleteByTarget).toHaveBeenCalledWith(user.email);
             expect(accountDeletionRequestsRepository.markCompleted).toHaveBeenCalledWith(5, 'anonymize');
         });

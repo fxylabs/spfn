@@ -21,6 +21,14 @@ import { InvalidSignupLinkError, InvalidSignupSetupSessionError } from '@spfn/au
 import { authLogger } from '../logger';
 import { signupLinkTokensRepository, usersRepository } from '../repositories';
 import type { SignupLinkToken } from '../entities/signup-link-tokens';
+import { normalizeEmail } from '../helpers/email';
+import {
+    destroyIdentityPiiSubjectBestEffort,
+    getIdentityPiiConfig,
+    isEmailPiiToken,
+    PlaintextEmailDisallowedError,
+    resolveStoredEmailPlaintext,
+} from '../lib/identity-pii';
 import { hashCredential, mintCredential } from '../lib/link-credentials';
 import { deliverLinkMail } from '../lib/link-mail-delivery';
 import { issueSignupLink } from './link-mail.service';
@@ -74,12 +82,50 @@ export async function requestSignupLinkService(
     const expiresAt = new Date(Date.now() + (env.SPFN_AUTH_SIGNUP_LINK_TTL_MINUTES ?? 30) * 60_000);
 
     // An address stored in another case counts as an account
-    if ((await usersRepository.findByFoldedEmail(email)).kind !== 'none')
+    const existingMatch = await usersRepository.findByFoldedEmail(email);
+    if (existingMatch.kind !== 'none')
     {
-        await noticeAccountExistsOnce(email, 'email');
+        await noticeAccountExistsOnce(
+            email,
+            'email',
+            existingMatch.kind === 'account' ? existingMatch.user : undefined,
+        );
 
         // Same shape, same fields, same expiry arithmetic as the branch below —
         // the two cases must be indistinguishable to the caller.
+        return { success: true, expiresAt: expiresAt.toISOString() };
+    }
+
+    const piiConfig = getIdentityPiiConfig();
+    if (piiConfig)
+    {
+        const normalizedEmail = normalizeEmail(email);
+        const setupTtlMs = (env.SPFN_AUTH_SIGNUP_SETUP_TTL_MINUTES ?? 15) * 60_000;
+        const retentionUntil = new Date(expiresAt.getTime() + setupTtlMs);
+        const row = await runInTransaction(async () =>
+        {
+            const protectedSignup = await piiConfig.port.protectAccountEmail({
+                email: normalizedEmail,
+                retentionUntil,
+            });
+            if (!isEmailPiiToken(protectedSignup.emailToken))
+            {
+                throw new PlaintextEmailDisallowedError();
+            }
+
+            await signupLinkTokensRepository.supersedeLiveForEmail(normalizedEmail, protectedSignup.lookupDigest);
+
+            return await signupLinkTokensRepository.createPending({
+                email: protectedSignup.emailToken,
+                emailLookupDigest: protectedSignup.lookupDigest,
+                emailSubjectId: protectedSignup.subjectId,
+                returnPath: returnPath ?? null,
+                expiresAt,
+            });
+        }, { context: 'auth:signup-link-request' });
+
+        await deliverLinkMail({ kind: 'signup-link', rowId: row.id }, () => issueSignupLink(row.id));
+
         return { success: true, expiresAt: expiresAt.toISOString() };
     }
 
@@ -171,9 +217,10 @@ export async function confirmSignupLinkService(
     // Between issuing the link and opening it, the address may have gained an
     // account through another path. Letting the link through here would hand a
     // password-setup session for an address that is already owned.
-    if ((await usersRepository.findByFoldedEmail(row.email)).kind !== 'none')
+    const checkEmail = await resolveStoredEmailPlaintext(row.email, { recordSend: false });
+    if (!checkEmail || (await usersRepository.findByFoldedEmail(checkEmail)).kind !== 'none')
     {
-        authLogger.service.warn('Signup link refused', { reason: 'account created meanwhile' });
+        authLogger.service.warn('Signup link refused', { reason: !checkEmail ? 'signup subject destroyed' : 'account created meanwhile' });
 
         throw new InvalidSignupLinkError();
     }
@@ -282,9 +329,17 @@ export async function completeSignupService(
         throw new InvalidSignupSetupSessionError();
     }
 
-    const password = await admitNewPassword(params.password, '/password', () => newAccountSubject('signup-link', row.email, undefined));
+    const resolvedEmail = await resolveStoredEmailPlaintext(row.email, { recordSend: false });
+    if (!resolvedEmail)
+    {
+        authLogger.service.warn('Signup setup session refused', { reason: 'signup subject destroyed' });
 
-    return await runInTransaction(() => claimAndCreateAccount(row.id, params, password), { context: 'auth:signup-complete' });
+        throw new InvalidSignupSetupSessionError();
+    }
+
+    const password = await admitNewPassword(params.password, '/password', () => newAccountSubject('signup-link', resolvedEmail, undefined));
+
+    return await runInTransaction(() => claimAndCreateAccount(row.id, resolvedEmail, params, password), { context: 'auth:signup-complete' });
 }
 
 /**
@@ -297,6 +352,7 @@ export async function completeSignupService(
  */
 async function claimAndCreateAccount(
     rowId: number,
+    resolvedEmail: string,
     params: CompleteSignupParams,
     password: AdmittedPassword,
 ): Promise<RegisterResult>
@@ -310,8 +366,8 @@ async function claimAndCreateAccount(
         throw new InvalidSignupSetupSessionError();
     }
 
-    return await createVerifiedAccount({
-        email: claimed.email,
+    const result = await createVerifiedAccount({
+        email: resolvedEmail,
         password,
         publicKey: params.publicKey,
         keyId: params.keyId,
@@ -325,4 +381,12 @@ async function claimAndCreateAccount(
         webProxy: params.webProxy,
         channel: 'signup-link',
     });
+
+    const piiConfig = getIdentityPiiConfig();
+    if (piiConfig && claimed.emailSubjectId)
+    {
+        await destroyIdentityPiiSubjectBestEffort(piiConfig.port, claimed.emailSubjectId, 'signup_completed');
+    }
+
+    return result;
 }

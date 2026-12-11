@@ -5,7 +5,7 @@
  * BaseRepository를 상속받아 자동 트랜잭션 컨텍스트 지원 및 Read/Write 분리
  */
 
-import { eq, and, gt, lt, desc, sql, getTableColumns, type SQL } from 'drizzle-orm';
+import { eq, and, or, gt, lt, isNull, desc, sql, getTableColumns, type SQL } from 'drizzle-orm';
 import { BaseRepository } from '@spfn/core/db';
 
 import { users } from '../entities/users';
@@ -13,6 +13,7 @@ import { roles } from '../entities/roles';
 import type { InvitationStatus } from '../types';
 import { userInvitations, NewInvitation } from '../entities/user-invitations';
 import { normalizeEmail } from '../helpers/email';
+import { getIdentityPiiConfig, isDigestTarget, isEmailPiiToken, safeLookupDigestForAuthEmail } from '../lib/identity-pii';
 
 /**
  * Every invitation column but `tokenHash`.
@@ -99,15 +100,46 @@ export class InvitationsRepository extends BaseRepository
      */
     async findPendingByEmail(email: string)
     {
+        const piiConfig = getIdentityPiiConfig();
+        if (!piiConfig)
+        {
+            const result = await this.readDb
+                .select(invitationColumns)
+                .from(userInvitations)
+                .where(
+                    and(
+                        eq(userInvitations.email, normalizeEmail(email)),
+                        eq(userInvitations.status, 'pending'),
+                    ),
+                )
+                .limit(1);
+
+            return result[0] ?? null;
+        }
+
+        const normalizedEmail = normalizeEmail(email);
+        const disallowedInput = isEmailPiiToken(email)
+            || isEmailPiiToken(normalizedEmail)
+            || isDigestTarget(email)
+            || isDigestTarget(normalizedEmail);
+        const lookupDigest = disallowedInput
+            ? null
+            : await safeLookupDigestForAuthEmail(email);
+        const emailWhere: SQL = disallowedInput
+            ? sql`false`
+            : piiConfig.strictTokenOnly
+                ? (lookupDigest ? eq(userInvitations.emailLookupDigest, lookupDigest) : sql`false`)
+                : (lookupDigest
+                    ? or(
+                        eq(userInvitations.emailLookupDigest, lookupDigest),
+                        and(isNull(userInvitations.emailLookupDigest), sql`lower(btrim(${userInvitations.email})) = ${normalizedEmail}`),
+                    )!
+                    : and(isNull(userInvitations.emailLookupDigest), sql`lower(btrim(${userInvitations.email})) = ${normalizedEmail}`)!);
+
         const result = await this.readDb
             .select(invitationColumns)
             .from(userInvitations)
-            .where(
-                and(
-                    eq(userInvitations.email, normalizeEmail(email)),
-                    eq(userInvitations.status, 'pending'),
-                ),
-            )
+            .where(and(emailWhere, eq(userInvitations.status, 'pending')))
             .limit(1);
 
         return result[0] ?? null;
@@ -391,6 +423,11 @@ export class InvitationsRepository extends BaseRepository
         expected: { tokenHash: string; status: InvitationStatus },
         tokenHash: string,
         newExpiresAt: Date,
+        emailUpdates?: {
+            email: string;
+            emailLookupDigest: Buffer;
+            emailSubjectId: string;
+        },
     )
     {
         const result = await this.db
@@ -399,6 +436,7 @@ export class InvitationsRepository extends BaseRepository
                 tokenHash,
                 status: 'pending',
                 expiresAt: newExpiresAt,
+                ...(emailUpdates ?? {}),
             })
             .where(
                 and(
@@ -439,6 +477,92 @@ export class InvitationsRepository extends BaseRepository
             .returning(invitationColumns);
 
         return result[0] ?? null;
+    }
+
+    /**
+     * Stage 2 backfill helper: read a bounded batch of rows whose `email` is not yet tokenized/digested.
+     */
+    async findPlaintextEmailBatch(
+        batchSize: number,
+        afterId: number = 0,
+    ): Promise<Array<{ id: number; email: string; expiresAt: Date; emailSubjectId: string | null }>>
+    {
+        return await this.db
+            .select({
+                id: userInvitations.id,
+                email: userInvitations.email,
+                expiresAt: userInvitations.expiresAt,
+                emailSubjectId: userInvitations.emailSubjectId,
+            })
+            .from(userInvitations)
+            .where(sql`${userInvitations.id} > ${afterId} AND (${userInvitations.email} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$' OR ${userInvitations.emailLookupDigest} IS NULL)`)
+            .orderBy(userInvitations.id)
+            .limit(batchSize);
+    }
+
+    /**
+     * Stage 2 backfill helper: lock one user_invitations row (`FOR NO KEY UPDATE`) inside a transaction
+     * so `protectAccountEmail` and `backfillTokenizedEmail` run atomically without orphan subjects.
+     */
+    async lockRowForBackfill(
+        id: number,
+    ): Promise<{ id: number; email: string; emailLookupDigest: Buffer | null; expiresAt: Date; emailSubjectId: string | null } | null>
+    {
+        const [row] = await this.db
+            .select({
+                id: userInvitations.id,
+                email: userInvitations.email,
+                emailLookupDigest: userInvitations.emailLookupDigest,
+                expiresAt: userInvitations.expiresAt,
+                emailSubjectId: userInvitations.emailSubjectId,
+            })
+            .from(userInvitations)
+            .where(eq(userInvitations.id, id))
+            .for('no key update');
+
+        return row ?? null;
+    }
+
+    /**
+     * Stage 2 backfill helper: write tokenized `email` conditionally where it still equals `expectedEmail`.
+     */
+    async backfillTokenizedEmail(
+        id: number,
+        expectedEmail: string,
+        emailToken: string,
+        emailLookupDigest: Buffer,
+        emailSubjectId: string,
+    ): Promise<boolean>
+    {
+        const updated = await this.db
+            .update(userInvitations)
+            .set({
+                email: emailToken,
+                emailLookupDigest,
+                emailSubjectId,
+            })
+            .where(and(eq(userInvitations.id, id), eq(userInvitations.email, expectedEmail)))
+            .returning({ id: userInvitations.id });
+
+        return updated.length > 0;
+    }
+
+    /**
+     * Stage 3 verifier helper: count non-token `email` rows and missing lookup digests.
+     */
+    async countIdentityPiiEmailViolations(): Promise<{ plaintext: number; missingDigests: number }>
+    {
+        const [row] = await this.db
+            .select({
+                plaintext: sql<number>`count(*) filter (where ${userInvitations.email} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$')`,
+                missingDigests: sql<number>`count(*) filter (where ${userInvitations.emailLookupDigest} is null)`,
+            })
+            .from(userInvitations);
+
+        return {
+            plaintext: Number(row?.plaintext ?? 0),
+            missingDigests: Number(row?.missingDigests ?? 0),
+        };
     }
 }
 

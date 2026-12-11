@@ -12,6 +12,7 @@ import type { AccountDeletionState, AccountStatusSource, UserStatus } from '../t
 import { keysRepository, rolesRepository, usersRepository, type UserUpdate } from '../repositories';
 import { accountStatusRepository } from '../repositories/account-status.repository';
 import { assertEmailAllowedForRole, getRoleEmailDomainPolicy } from '../lib/role-email-domains';
+import { getIdentityPiiConfig, isEmailPiiToken, resolveStoredEmailPlaintext } from '../lib/identity-pii';
 import { ValidationError } from '@spfn/core/errors';
 import { ReservedUsernameError, UsernameAlreadyTakenError } from '@spfn/auth/errors';
 import { env } from '@spfn/auth/config';
@@ -73,18 +74,36 @@ function emailAfterUpdate(user: User, updates: UserUpdate)
  * Reads nothing when no policy is configured, so an install without one
  * behaves exactly as before.
  */
-async function assertRoleGrantAllowed(user: User, roleId: number, updates: UserUpdate): Promise<void>
+async function assertRoleGrantAllowed(
+    user: User,
+    roleId: number,
+    updates: UserUpdate,
+    preResolvedToken?: { token: string; email: string | null } | null,
+): Promise<void>
 {
-    if (getRoleEmailDomainPolicy().size === 0)
+    const policy = getRoleEmailDomainPolicy();
+    if (policy.size === 0)
     {
         return;
     }
 
     const role = await rolesRepository.findByIdOnPrimary(roleId);
 
-    if (role)
+    if (role && policy.has(role.name))
     {
-        assertEmailAllowedForRole(emailAfterUpdate(user, updates), role.name);
+        const candidate = emailAfterUpdate(user, updates);
+        let resolvedEmail = candidate.email;
+        if (updates.email === undefined || isEmailPiiToken(candidate.email))
+        {
+            resolvedEmail = preResolvedToken?.token === candidate.email
+                ? preResolvedToken.email
+                : await resolveStoredEmailPlaintext(candidate.email, { recordSend: false });
+        }
+
+        assertEmailAllowedForRole({
+            email: resolvedEmail,
+            emailVerifiedAt: candidate.emailVerifiedAt,
+        }, role.name);
     }
 }
 
@@ -113,6 +132,21 @@ export async function updateUserService(
     updates: UserUpdate,
 ): Promise<void>
 {
+    let preResolvedToken: { token: string; email: string | null } | null = null;
+    if (updates.roleId != null && getRoleEmailDomainPolicy().size > 0 && getIdentityPiiConfig())
+    {
+        const candidateEmail = updates.email !== undefined
+            ? updates.email
+            : (await usersRepository.findByIdOnPrimary(userId))?.email ?? null;
+        if (candidateEmail && (updates.email === undefined || isEmailPiiToken(candidateEmail)))
+        {
+            preResolvedToken = {
+                token: candidateEmail,
+                email: await resolveStoredEmailPlaintext(candidateEmail, { recordSend: false }),
+            };
+        }
+    }
+
     await runInTransaction(async () =>
     {
         // The account row is written under its lock (`usersRepository.lockAccount`),
@@ -121,7 +155,7 @@ export async function updateUserService(
 
         if (user && updates.roleId != null)
         {
-            await assertRoleGrantAllowed(user, updates.roleId, updates);
+            await assertRoleGrantAllowed(user, updates.roleId, updates, preResolvedToken);
         }
 
         await usersRepository.updateById(userId, updates);

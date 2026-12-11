@@ -13,7 +13,7 @@
  * refill.
  */
 
-import { and, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 
 import { mfaChallenges } from '../entities/mfa-challenges';
 import type { MfaChallenge, NewMfaChallenge } from '../entities/mfa-challenges';
@@ -29,6 +29,8 @@ export class MfaChallengesRepository extends AccountStateRepository
         resecret: { account: challenge => challenge.userId },
         activateKey: { account: challenge => challenge.userId },
         sweepFinishedOf: { account: userId => userId },
+        deleteAllByUserId: { account: userId => userId },
+        backfillLoginEventEmail: { account: (_id, userId) => userId },
     };
 
     /** Park a fresh challenge. The caller has already written the pending key. */
@@ -217,6 +219,73 @@ export class MfaChallengesRepository extends AccountStateRepository
         await this.db.delete(mfaChallenges).where(finished);
 
         return doomed.length;
+    }
+
+    /**
+     * Stage 2 backfill helper: read a bounded batch of rows whose `login_event->>'email'` is non-null and not yet tokenized.
+     */
+    async findPlaintextLoginEventBatch(
+        batchSize: number,
+        afterId: number = 0,
+    ): Promise<Array<{ id: number; userId: number; email: string }>>
+    {
+        return await this.db
+            .select({
+                id: mfaChallenges.id,
+                userId: mfaChallenges.userId,
+                email: sql<string>`${mfaChallenges.loginEvent}->>'email'`,
+            })
+            .from(mfaChallenges)
+            .where(sql`${mfaChallenges.id} > ${afterId} AND ${mfaChallenges.loginEvent} IS NOT NULL AND (${mfaChallenges.loginEvent}->>'email') IS NOT NULL AND (${mfaChallenges.loginEvent}->>'email') !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$'`)
+            .orderBy(mfaChallenges.id)
+            .limit(batchSize);
+    }
+
+    /**
+     * Delete all MFA challenge rows belonging to `userId` under the account lock.
+     */
+    async deleteAllByUserId(userId: number): Promise<number>
+    {
+        const deleted = await this.db
+            .delete(mfaChallenges)
+            .where(eq(mfaChallenges.userId, userId))
+            .returning({ id: mfaChallenges.id });
+
+        return deleted.length;
+    }
+
+    /**
+     * Stage 2 backfill helper: replace `login_event.email` with `emailToken` conditionally under `userId`'s account lock.
+     */
+    async backfillLoginEventEmail(id: number, userId: number, expectedEmail: string, emailToken: string): Promise<boolean>
+    {
+        const updated = await this.db
+            .update(mfaChallenges)
+            .set({
+                loginEvent: sql`jsonb_set(${mfaChallenges.loginEvent}, '{email}', to_jsonb(${emailToken}::text), false)`,
+            })
+            .where(and(
+                eq(mfaChallenges.id, id),
+                eq(mfaChallenges.userId, userId),
+                sql`${mfaChallenges.loginEvent} IS NOT NULL AND (${mfaChallenges.loginEvent}->>'email') = ${expectedEmail}`,
+            ))
+            .returning({ id: mfaChallenges.id });
+
+        return updated.length > 0;
+    }
+
+    /**
+     * Stage 3 verifier helper: count rows where `login_event->>'email'` is non-null and not an `IdentityPiiPort` token.
+     */
+    async countPlaintextLoginEventEmails(): Promise<number>
+    {
+        const [row] = await this.db
+            .select({
+                count: sql<number>`count(*) filter (where ${mfaChallenges.loginEvent} is not null and (${mfaChallenges.loginEvent}->>'email') is not null and (${mfaChallenges.loginEvent}->>'email') !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$')`,
+            })
+            .from(mfaChallenges);
+
+        return Number(row?.count ?? 0);
     }
 }
 

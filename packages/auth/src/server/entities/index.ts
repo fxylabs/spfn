@@ -6,6 +6,7 @@
 
 // Schema definition
 export * from './schema';
+export * from './custom-types';
 
 // User entities
 export * from './users';

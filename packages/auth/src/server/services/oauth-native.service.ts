@@ -23,6 +23,7 @@ import { type SocialProvider, type KeyAlgorithmType, type KeyPlatformType } from
 import { getOAuthProvider, type NormalizedIdentity } from '../lib/oauth';
 import { providerAccountFields } from '../lib/oauth/provider-account';
 import { assertSignInProvider } from '../lib/config';
+import { getIdentityPiiConfig, safeLookupDigestForAuthEmail } from '../lib/identity-pii';
 import { createOrLinkUser, assertActiveForOAuthSession, backfillVerifiedEmail, lockLinkedAccount, retryContendedSignIn } from './oauth.service';
 import { registerPublicKeyService } from './key.service';
 import type { MfaChallengeHandle } from './login-result';
@@ -176,6 +177,11 @@ async function persistNativeLogin(
     params: OAuthNativeParams,
 ): Promise<OAuthNativeResult>
 {
+    if (identity.email && getIdentityPiiConfig())
+    {
+        await safeLookupDigestForAuthEmail(identity.email);
+    }
+
     return retryContendedSignIn(params.provider, () => runInTransaction(async () =>
     {
         // providerUserId 우선 매칭 → 없으면 신규 생성/이메일 연결
@@ -213,10 +219,12 @@ async function persistNativeLogin(
         // `clientType` on a request that reached the backend directly is never
         // the web proxy the decision reads. The `platform` the client declares is
         // not consulted, here or anywhere — see `decideKeyBinding`.
+        const eventEmail = account?.email || undefined;
+
         const eventPayload = {
             userId: String(userId),
             provider: params.provider,
-            email: identity.email || undefined,
+            email: eventEmail,
             metadata: params.metadata,
             ...providerAccountFields(identity),
         };
@@ -235,7 +243,7 @@ async function persistNativeLogin(
             userAgent: params.userAgent,
             loginEvent: {
                 provider: params.provider,
-                email: identity.email || undefined,
+                email: eventEmail,
                 metadata: params.metadata,
                 ...providerAccountFields(identity),
             },
@@ -272,7 +280,7 @@ async function persistNativeLogin(
             userId: String(userId),
             keyId: params.keyId,
             isNewUser,
-            passwordChangeRequired: account.passwordChangeRequired,
+            passwordChangeRequired: account?.passwordChangeRequired,
             ...enrolment,
         };
     }, { context: 'auth:oauth-native' }));

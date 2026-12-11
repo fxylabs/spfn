@@ -22,12 +22,54 @@ import {
     isEmailAllowedForRole,
     roleEmailDomainViolation,
     ROLE_EMAIL_DOMAINS_VAR,
+    type RoleEmailDomainSubject,
     type RoleEmailDomainViolationReason,
 } from '../lib/role-email-domains';
+import { getIdentityPiiConfig, resolveStoredEmailPlaintext } from '../lib/identity-pii';
+import type { User } from '../entities/users';
 import { updateUserService } from './user.service';
 
 /** The built-in role an account outside the policy is resolved as. */
 const FALLBACK_ROLE = 'user';
+
+/**
+ * Per-instance cache of resolved plaintext email subjects for `User` objects
+ * holding a role restricted by `SPFN_AUTH_ROLE_EMAIL_DOMAINS`, so synchronous
+ * `roleInForceWith(account, fallback)` sees the resolved domain without changing
+ * its signature.
+ */
+const resolvedRoleEmailSubjects = new WeakMap<User, RoleEmailDomainSubject>();
+
+function roleEmailSubjectFor(user: User): RoleEmailDomainSubject
+{
+    return resolvedRoleEmailSubjects.get(user) ?? user;
+}
+
+async function resolveRestrictedSubjects(accounts: readonly UserWithStoredRole[]): Promise<void>
+{
+    const policy = getRoleEmailDomainPolicy();
+    if (policy.size === 0 || !getIdentityPiiConfig())
+    {
+        return;
+    }
+
+    for (const account of accounts)
+    {
+        if (
+            account.role?.isActive === true
+            && policy.has(account.role.name)
+            && !resolvedRoleEmailSubjects.has(account.user)
+            && Boolean(account.user.email)
+        )
+        {
+            const resolvedEmail = await resolveStoredEmailPlaintext(account.user.email, { recordSend: false });
+            resolvedRoleEmailSubjects.set(account.user, {
+                email: resolvedEmail,
+                emailVerifiedAt: account.user.emailVerifiedAt,
+            });
+        }
+    }
+}
 
 /** A user row with the role that applies to it. */
 export type UserWithEffectiveRole = UserWithStoredRole;
@@ -98,6 +140,8 @@ export async function resolveRoleInForce(account: UserWithStoredRole): Promise<S
  */
 export async function fallbackRoleFor(accounts: readonly UserWithStoredRole[]): Promise<StoredRoleWithPermissions | null>
 {
+    await resolveRestrictedSubjects(accounts);
+
     const refused = accounts.filter(needsFallbackRole);
 
     if (refused.length === 0)
@@ -122,7 +166,7 @@ export async function fallbackRoleFor(accounts: readonly UserWithStoredRole[]): 
  */
 function needsFallbackRole(account: UserWithStoredRole): boolean
 {
-    return account.role?.isActive === true && !isEmailAllowedForRole(account.user, account.role.name);
+    return account.role?.isActive === true && !isEmailAllowedForRole(roleEmailSubjectFor(account.user), account.role.name);
 }
 
 /**
@@ -161,8 +205,12 @@ export async function listRoleEmailDomainViolations(): Promise<RoleEmailDomainVi
     }
 
     const holders = await usersRepository.findRoleHolders(restrictedRoles);
+    const resolvedHolders = await Promise.all(holders.map(async (holder) => ({
+        ...holder,
+        email: await resolveStoredEmailPlaintext(holder.email, { recordSend: false }),
+    })));
 
-    return holders.flatMap((holder) =>
+    return resolvedHolders.flatMap((holder) =>
     {
         const reason = roleEmailDomainViolation(holder, holder.roleName);
 
@@ -243,9 +291,22 @@ async function assertRestrictedRolesExist(roleNames: string[]): Promise<void>
 async function assertHighestRoleReachable(): Promise<void>
 {
     const holders = await highestRoleHolders();
-    const restricted = [...new Set(holders.map(holder => holder.roleName))].filter(name => getRoleEmailDomainPolicy().has(name));
+    const policy = getRoleEmailDomainPolicy();
+    const restricted = [...new Set(holders.map(holder => holder.roleName))].filter(name => policy.has(name));
 
-    if (restricted.length > 0 && !holders.some(holder => isEmailAllowedForRole(holder, holder.roleName)))
+    if (restricted.length === 0)
+    {
+        return;
+    }
+
+    const resolvedHolders = await Promise.all(holders.map(async (holder) => ({
+        ...holder,
+        email: policy.has(holder.roleName)
+            ? await resolveStoredEmailPlaintext(holder.email, { recordSend: false })
+            : holder.email,
+    })));
+
+    if (!resolvedHolders.some(holder => isEmailAllowedForRole(holder, holder.roleName)))
     {
         throw new Error(
             `${ROLE_EMAIL_DOMAINS_VAR} entry ${restricted.map(name => `'${policyEntry(name)}'`).join(', ')} admits none of the `

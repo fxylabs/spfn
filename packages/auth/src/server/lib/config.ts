@@ -14,6 +14,11 @@ import { parseDuration } from '../../lib/duration';
 import { authLogger } from '../logger';
 import { readPolicyValues } from './auth-config-values';
 import type { AuthCsrfConfig, CsrfMode, OAuthLinkConfig, OAuthLinkRecentAuth, OAuthProviderPolicy } from './auth-config-values';
+import {
+    configureIdentityPii,
+    resetIdentityPiiConfig,
+    type IdentityPiiOption,
+} from './identity-pii';
 import { optionKeys, readOptions } from '@spfn/core/options';
 
 export { parseDuration };
@@ -278,6 +283,12 @@ export interface AuthConfig
      * ```
      */
     oauthEmailMatch?: OAuthEmailMatch;
+
+    /**
+     * Zero-dependency personal-data custody port for tokenizing account emails
+     * (`val_e_*`) and keyed HMAC lookup digests across all email-bearing tables (#523).
+     */
+    identityPii?: IdentityPiiOption;
 }
 
 /**
@@ -295,6 +306,7 @@ const AUTH_CONFIG_OPTIONS = optionKeys<AuthConfig>({
     oauthProviders: true,
     oauthLink: true,
     oauthEmailMatch: true,
+    identityPii: true,
 });
 
 /**
@@ -323,9 +335,24 @@ const AUTH_CONFIG_OPTIONS = optionKeys<AuthConfig>({
  */
 export function configureAuth(config: AuthConfig): void
 {
+    const read = readOptions<AuthConfig>('configureAuth', config, AUTH_CONFIG_OPTIONS);
+    const policy = readPolicyValues(read);
+
+    if (Object.hasOwn(read, 'identityPii'))
+    {
+        if (read.identityPii === undefined)
+        {
+            resetIdentityPiiConfig();
+        }
+        else
+        {
+            configureIdentityPii(read.identityPii);
+        }
+    }
+
     globalConfig = {
         ...globalConfig,
-        ...readPolicyValues(readOptions<AuthConfig>('configureAuth', config, AUTH_CONFIG_OPTIONS)),
+        ...policy,
     };
 }
 

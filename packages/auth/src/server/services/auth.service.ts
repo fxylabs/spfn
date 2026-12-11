@@ -16,6 +16,12 @@ import {
 
 import { usersRepository } from '../repositories';
 import { runBeforeRegister } from '../lib/config';
+import {
+    getIdentityPiiConfig,
+    matchesVerificationTokenEmailTarget,
+    resolveStoredEmailPlaintext,
+    safeLookupDigestForAuthEmail,
+} from '../lib/identity-pii';
 import { assertPasskeyProven, type PasskeyProof } from '../lib/passkey-proof';
 import { type KeyAlgorithmType, type KeyPlatformType } from '../types';
 import {
@@ -189,23 +195,29 @@ export async function registerService(
         throw new VerificationTokenPurposeMismatchError({ expected: 'registration', actual: tokenPayload.purpose });
     }
 
-    // Verify that token target matches provided email/phone.
-    // Compared in canonical form on both sides: the token carries the address as
-    // the verification step normalized it, so a user who retypes their address
-    // with different capitalization here would otherwise be told the token is
-    // for a different address than the one they just proved.
-    // The phone is compared trimmed too: the verification step stores the target
-    // trimmed, so comparing an untrimmed one here would refuse a code the caller
-    // just proved.
-    const providedTarget = email ? normalizeEmail(email) : phone;
-    if (tokenPayload.target !== providedTarget)
+    // Verify that token targetType matches
+    const providedTargetType = email ? 'email' : 'phone';
+    if (tokenPayload.targetType !== providedTargetType)
     {
         throw new VerificationTokenTargetMismatchError();
     }
 
-    // Verify that token targetType matches
-    const providedTargetType = email ? 'email' : 'phone';
-    if (tokenPayload.targetType !== providedTargetType)
+    // Verify that token target matches provided email/phone.
+    // Compared in canonical form on both sides: the token carries the address as
+    // the verification step normalized it (or `'ed1:' + lookupDigest.toString('hex')`
+    // when `identityPii` is configured), so a user who retypes their address
+    // with different capitalization here would otherwise be told the token is
+    // for a different address than the one they just proved.
+    if (email)
+    {
+        const normalizedEmail = normalizeEmail(email);
+        const lookupDigest = getIdentityPiiConfig() ? await safeLookupDigestForAuthEmail(normalizedEmail) : null;
+        if (!matchesVerificationTokenEmailTarget(tokenPayload.target, normalizedEmail, lookupDigest))
+        {
+            throw new VerificationTokenTargetMismatchError();
+        }
+    }
+    else if (tokenPayload.target !== phone)
     {
         throw new VerificationTokenTargetMismatchError();
     }
@@ -274,7 +286,8 @@ export async function createVerifiedAccount(
     if (await accountExists(email, phone))
     {
         const identifierType = email ? 'email' : 'phone';
-        throw new AccountAlreadyExistsError({ identifier: email || phone!, identifierType });
+        const identifier = email && getIdentityPiiConfig() ? undefined : (email || phone!);
+        throw new AccountAlreadyExistsError({ identifier, identifierType });
     }
 
     // App-level pre-registration policy gate — throws to reject
@@ -679,8 +692,9 @@ interface PasswordChange
 async function changeSubject(userId: number): Promise<PasswordRuleSubject>
 {
     const user = await usersRepository.findByIdOnPrimary(userId);
+    const email = await resolveStoredEmailPlaintext(user?.email ?? null, { recordSend: false });
 
-    return { channel: 'change', userId, email: user?.email ?? null, phone: user?.phone ?? null };
+    return { channel: 'change', userId, email, phone: user?.phone ?? null };
 }
 
 /**

@@ -6,9 +6,43 @@
  */
 
 import { NewVerificationCode, verificationCodes } from '../entities/verification-codes';
+import { normalizeEmail } from '../helpers/email';
 import type { VerificationPurpose } from '../routes/schema';
+import { getIdentityPiiConfig, isDigestTarget, isEmailPiiToken } from '../lib/identity-pii';
 import { BaseRepository } from '@spfn/core/db';
-import { eq, and, lt, gt, isNull, sql } from 'drizzle-orm';
+import { eq, and, or, inArray, lt, gt, isNull, sql, type SQL } from 'drizzle-orm';
+
+function targetMatchCondition(
+    target: string,
+    lookupDigest: Buffer | null | undefined,
+): SQL
+{
+    const piiConfig = getIdentityPiiConfig();
+    if (!piiConfig || lookupDigest === undefined)
+    {
+        return eq(verificationCodes.target, target);
+    }
+
+    const normalized = normalizeEmail(target);
+    if (isEmailPiiToken(target) || isEmailPiiToken(normalized) || isDigestTarget(target) || isDigestTarget(normalized))
+    {
+        return sql`false`;
+    }
+
+    if (piiConfig.strictTokenOnly)
+    {
+        return lookupDigest ? eq(verificationCodes.targetLookupDigest, lookupDigest) : sql`false`;
+    }
+
+    const legacyMatch = and(
+        isNull(verificationCodes.targetLookupDigest),
+        sql`lower(btrim(${verificationCodes.target})) = ${normalized}`,
+    )!;
+
+    return lookupDigest
+        ? or(eq(verificationCodes.targetLookupDigest, lookupDigest), legacyMatch)!
+        : legacyMatch;
+}
 
 /**
  * Verification Codes Repository 클래스
@@ -29,6 +63,7 @@ export class VerificationCodesRepository extends BaseRepository
     async findValidByTargetAndPurpose(
         target: string,
         purpose: VerificationPurpose,
+        lookupDigest?: Buffer | null,
     ) 
     {
         const now = new Date();
@@ -38,12 +73,13 @@ export class VerificationCodesRepository extends BaseRepository
             .from(verificationCodes)
             .where(
                 and(
-                    eq(verificationCodes.target, target),
+                    targetMatchCondition(target, lookupDigest),
                     eq(verificationCodes.purpose, purpose),
                     isNull(verificationCodes.usedAt),
                     gt(verificationCodes.expiresAt, now),
                 ),
             )
+            .orderBy(sql`${verificationCodes.id} DESC`)
             .limit(1);
 
         return result[0] ?? null;
@@ -184,6 +220,34 @@ export class VerificationCodesRepository extends BaseRepository
     }
 
     /**
+     * Delete verification codes matching `lookupDigest` and/or any of `targets` (account purge cleanup),
+     * returning distinct non-null `targetSubjectId`s so ephemeral custody subjects can be destroyed.
+     */
+    async deleteByLookupDigestAndTargets(lookupDigest: Buffer | null, targets: readonly string[]): Promise<string[]>
+    {
+        const clauses: SQL[] = [];
+        if (lookupDigest)
+        {
+            clauses.push(eq(verificationCodes.targetLookupDigest, lookupDigest));
+        }
+        if (targets.length > 0)
+        {
+            clauses.push(inArray(verificationCodes.target, [...targets]));
+        }
+        if (clauses.length === 0)
+        {
+            return [];
+        }
+
+        const deleted = await this.db
+            .delete(verificationCodes)
+            .where(clauses.length === 1 ? clauses[0]! : or(...clauses)!)
+            .returning({ targetSubjectId: verificationCodes.targetSubjectId });
+
+        return [...new Set(deleted.map(row => row.targetSubjectId).filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    }
+
+    /**
      * Spend the verification token minted from a code: delete the code's row,
      * in one conditional statement that names the target and purpose the token
      * carries. The token is a signed copy of those three values and lives past
@@ -194,20 +258,96 @@ export class VerificationCodesRepository extends BaseRepository
      *
      * @returns whether this call spent it
      */
-    async spendToken(codeId: number, target: string, purpose: VerificationPurpose): Promise<boolean>
+    async spendToken(
+        codeId: number,
+        target: string,
+        purpose: VerificationPurpose,
+        lookupDigest?: Buffer | null,
+        legacyPlaintextEmail?: string | null,
+    ): Promise<boolean>
     {
+        const outcome = await this.spendTokenAndReturnSubject(
+            codeId,
+            target,
+            purpose,
+            lookupDigest,
+            legacyPlaintextEmail,
+        );
+
+        return outcome.spent;
+    }
+
+    /**
+     * Spend the verification token minted from a code, returning `targetSubjectId`
+     * when present so ephemeral email custody subjects can be destroyed immediately.
+     */
+    async spendTokenAndReturnSubject(
+        codeId: number,
+        target: string,
+        purpose: VerificationPurpose,
+        lookupDigest?: Buffer | null,
+        legacyPlaintextEmail?: string | null,
+    ): Promise<{ spent: boolean; targetSubjectId: string | null }>
+    {
+        const piiConfig = getIdentityPiiConfig();
+        let targetWhere: SQL;
+
+        if (!piiConfig || lookupDigest === undefined)
+        {
+            targetWhere = eq(verificationCodes.target, target);
+        }
+        else if (piiConfig.strictTokenOnly)
+        {
+            targetWhere = lookupDigest ? eq(verificationCodes.targetLookupDigest, lookupDigest) : sql`false`;
+        }
+        else
+        {
+            const rawLegacy = legacyPlaintextEmail
+                ?? (!isDigestTarget(target) && !isEmailPiiToken(target) ? target : null);
+            const normalizedLegacy = rawLegacy ? normalizeEmail(rawLegacy) : null;
+            const legacyWhere = normalizedLegacy && !isDigestTarget(normalizedLegacy) && !isEmailPiiToken(normalizedLegacy)
+                ? and(
+                    isNull(verificationCodes.targetLookupDigest),
+                    sql`lower(btrim(${verificationCodes.target})) = ${normalizedLegacy}`,
+                )!
+                : null;
+
+            if (lookupDigest && legacyWhere)
+            {
+                targetWhere = or(eq(verificationCodes.targetLookupDigest, lookupDigest), legacyWhere)!;
+            }
+            else if (lookupDigest)
+            {
+                targetWhere = eq(verificationCodes.targetLookupDigest, lookupDigest);
+            }
+            else if (legacyWhere)
+            {
+                targetWhere = legacyWhere;
+            }
+            else
+            {
+                targetWhere = sql`false`;
+            }
+        }
+
         const result = await this.db
             .delete(verificationCodes)
             .where(
                 and(
                     eq(verificationCodes.id, codeId),
-                    eq(verificationCodes.target, target),
+                    targetWhere,
                     eq(verificationCodes.purpose, purpose),
                 ),
             )
-            .returning({ id: verificationCodes.id });
+            .returning({
+                id: verificationCodes.id,
+                targetSubjectId: verificationCodes.targetSubjectId,
+            });
 
-        return result.length > 0;
+        return {
+            spent: result.length > 0,
+            targetSubjectId: result[0]?.targetSubjectId ?? null,
+        };
     }
 
     /**
@@ -217,6 +357,7 @@ export class VerificationCodesRepository extends BaseRepository
     async invalidatePreviousCodes(
         target: string,
         purpose: VerificationPurpose,
+        lookupDigest?: Buffer | null,
     ) 
     {
         const result = await this.db
@@ -226,7 +367,7 @@ export class VerificationCodesRepository extends BaseRepository
             })
             .where(
                 and(
-                    eq(verificationCodes.target, target),
+                    targetMatchCondition(target, lookupDigest),
                     eq(verificationCodes.purpose, purpose),
                     isNull(verificationCodes.usedAt),
                 ),
@@ -234,6 +375,93 @@ export class VerificationCodesRepository extends BaseRepository
             .returning();
 
         return result.length;
+    }
+
+    /**
+     * Stage 2 backfill helper: read a bounded batch of email verification codes not yet tokenized/digested.
+     */
+    async findPlaintextEmailBatch(
+        batchSize: number,
+        afterId: number = 0,
+    ): Promise<Array<{ id: number; target: string; expiresAt: Date; targetSubjectId: string | null }>>
+    {
+        return await this.db
+            .select({
+                id: verificationCodes.id,
+                target: verificationCodes.target,
+                expiresAt: verificationCodes.expiresAt,
+                targetSubjectId: verificationCodes.targetSubjectId,
+            })
+            .from(verificationCodes)
+            .where(sql`${verificationCodes.id} > ${afterId} AND ${verificationCodes.targetType} = 'email' AND (${verificationCodes.target} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$' OR ${verificationCodes.targetLookupDigest} IS NULL)`)
+            .orderBy(verificationCodes.id)
+            .limit(batchSize);
+    }
+
+    /**
+     * Stage 2 backfill helper: lock one verification_codes row (`FOR NO KEY UPDATE`) inside a transaction
+     * so `protectAccountEmail` and `backfillTokenizedTarget` run atomically without orphan subjects.
+     */
+    async lockRowForBackfill(
+        id: number,
+    ): Promise<{ id: number; target: string; targetType: string; targetLookupDigest: Buffer | null; expiresAt: Date; targetSubjectId: string | null } | null>
+    {
+        const [row] = await this.db
+            .select({
+                id: verificationCodes.id,
+                target: verificationCodes.target,
+                targetType: verificationCodes.targetType,
+                targetLookupDigest: verificationCodes.targetLookupDigest,
+                expiresAt: verificationCodes.expiresAt,
+                targetSubjectId: verificationCodes.targetSubjectId,
+            })
+            .from(verificationCodes)
+            .where(eq(verificationCodes.id, id))
+            .for('no key update');
+
+        return row ?? null;
+    }
+
+    /**
+     * Stage 2 backfill helper: write tokenized email target conditionally where `target` still equals `expectedTarget`.
+     */
+    async backfillTokenizedTarget(
+        id: number,
+        expectedTarget: string,
+        emailToken: string,
+        targetLookupDigest: Buffer,
+        targetSubjectId: string,
+    ): Promise<boolean>
+    {
+        const updated = await this.db
+            .update(verificationCodes)
+            .set({
+                target: emailToken,
+                targetLookupDigest,
+                targetSubjectId,
+            })
+            .where(and(eq(verificationCodes.id, id), eq(verificationCodes.target, expectedTarget)))
+            .returning({ id: verificationCodes.id });
+
+        return updated.length > 0;
+    }
+
+    /**
+     * Stage 3 verifier helper: count non-token email targets and missing digests on `verification_codes`.
+     */
+    async countIdentityPiiEmailViolations(): Promise<{ plaintext: number; missingDigests: number }>
+    {
+        const [row] = await this.db
+            .select({
+                plaintext: sql<number>`count(*) filter (where ${verificationCodes.targetType} = 'email' and ${verificationCodes.target} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$')`,
+                missingDigests: sql<number>`count(*) filter (where ${verificationCodes.targetType} = 'email' and ${verificationCodes.targetLookupDigest} is null)`,
+            })
+            .from(verificationCodes);
+
+        return {
+            plaintext: Number(row?.plaintext ?? 0),
+            missingDigests: Number(row?.missingDigests ?? 0),
+        };
     }
 }
 

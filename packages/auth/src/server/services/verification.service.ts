@@ -8,13 +8,23 @@ import crypto from 'crypto';
 import { env } from '@spfn/auth/config';
 import { PHONE_PATTERN } from '@spfn/auth';
 import { InvalidVerificationCodeError } from '@spfn/auth/errors';
+import { runInTransaction } from '@spfn/core/db';
 import { ValidationError } from '@spfn/core/errors';
 import jwt from 'jsonwebtoken';
 import { Value } from '@sinclair/typebox/value';
 import { authLogger } from '../logger';
 import { normalizeEmail } from '../helpers/email';
 import { accountExistsNoticesRepository, verificationCodesRepository, usersRepository } from '../repositories';
+import type { User } from '../entities/users';
 import { deliverLinkMail } from '../lib/link-mail-delivery';
+import {
+    formatDigestTarget,
+    getIdentityPiiConfig,
+    isEmailPiiToken,
+    matchesVerificationTokenEmailTarget,
+    PlaintextEmailDisallowedError,
+    safeLookupDigestForAuthEmail,
+} from '../lib/identity-pii';
 import { sendAccountExistsNotice, sendVerificationCode, VERIFICATION_CODE_EXPIRY_MINUTES } from './link-mail.service';
 import { EmailSchema, type VerificationTargetType, type VerificationPurpose } from '../routes/schema';
 
@@ -180,6 +190,37 @@ async function storeVerificationCode(
     const expiresAt = new Date();
     expiresAt.setMinutes(expiresAt.getMinutes() + VERIFICATION_CODE_EXPIRY_MINUTES);
 
+    const piiConfig = getIdentityPiiConfig();
+    if (piiConfig && targetType === 'email')
+    {
+        const retentionUntil = new Date(expiresAt.getTime() + VERIFICATION_TOKEN_EXPIRY_MINUTES * 60_000);
+
+        return await runInTransaction(async () =>
+        {
+            const protectedTarget = await piiConfig.port.protectAccountEmail({
+                email: target,
+                retentionUntil,
+            });
+            if (!isEmailPiiToken(protectedTarget.emailToken))
+            {
+                throw new PlaintextEmailDisallowedError();
+            }
+
+            await verificationCodesRepository.invalidatePreviousCodes(target, purpose, protectedTarget.lookupDigest);
+
+            return await verificationCodesRepository.create({
+                target: protectedTarget.emailToken,
+                targetType,
+                targetLookupDigest: protectedTarget.lookupDigest,
+                targetSubjectId: protectedTarget.subjectId,
+                code,
+                purpose,
+                expiresAt,
+                attempts: 0,
+            });
+        }, { context: 'auth:verification-code-store' });
+    }
+
     // Invalidate previous codes for same target/purpose
     await verificationCodesRepository.invalidatePreviousCodes(target, purpose);
 
@@ -205,17 +246,23 @@ async function storeVerificationCode(
  * wrong one get the same answer.
  *
  * @param target - Email or phone number
+ * @param targetType - Type of target (email or phone)
  * @param code - 6-digit code to validate
  * @param purpose - Purpose of verification
  * @returns Validation result with code ID if valid
  */
 async function validateVerificationCode(
     target: string,
+    targetType: VerificationTargetType,
     code: string,
     purpose: VerificationPurpose,
-): Promise<{ valid: boolean; codeId?: number; error?: string }>
+): Promise<{ valid: boolean; codeId?: number; lookupDigest?: Buffer | null; error?: string }>
 {
-    const record = await verificationCodesRepository.findValidByTargetAndPurpose(target, purpose);
+    const piiConfig = getIdentityPiiConfig();
+    const lookupDigest = piiConfig && targetType === 'email'
+        ? await safeLookupDigestForAuthEmail(target)
+        : undefined;
+    const record = await verificationCodesRepository.findValidByTargetAndPurpose(target, purpose, lookupDigest);
 
     if (!record)
     {
@@ -236,7 +283,7 @@ async function validateVerificationCode(
             : { valid: false, error: TOO_MANY_ATTEMPTS };
     }
 
-    return { valid: true, codeId: record.id };
+    return { valid: true, codeId: record.id, lookupDigest };
 }
 
 /**
@@ -294,7 +341,7 @@ export function validateVerificationToken(token: string): VerificationTokenPaylo
             audience: 'spfn-client',
         });
 
-        // Validate that decoded has required properties
+        // Validate that decoded has required properties with valid shapes
         if (
             typeof decoded === 'object' &&
             decoded !== null &&
@@ -304,7 +351,20 @@ export function validateVerificationToken(token: string): VerificationTokenPaylo
             'codeId' in decoded
         )
         {
-            return decoded as VerificationTokenPayload;
+            const candidate = decoded as Record<string, unknown>;
+            if (
+                typeof candidate.target === 'string' &&
+                candidate.target.length > 0 &&
+                (candidate.targetType === 'email' || candidate.targetType === 'phone') &&
+                typeof candidate.purpose === 'string' &&
+                candidate.purpose.length > 0 &&
+                typeof candidate.codeId === 'number' &&
+                Number.isInteger(candidate.codeId) &&
+                candidate.codeId > 0
+            )
+            {
+                return decoded as VerificationTokenPayload;
+            }
         }
 
         return null;
@@ -317,6 +377,8 @@ export function validateVerificationToken(token: string): VerificationTokenPaylo
     }
 }
 
+export { matchesVerificationTokenEmailTarget };
+
 /**
  * Whether an account already exists for the given target.
  *
@@ -326,11 +388,20 @@ export function validateVerificationToken(token: string): VerificationTokenPaylo
 async function accountExistsForTarget(
     target: string,
     targetType: VerificationTargetType,
-): Promise<boolean>
+): Promise<{ exists: boolean; user?: User }>
 {
-    return targetType === 'email'
-        ? (await usersRepository.findByFoldedEmail(target)).kind !== 'none'
-        : !!(await usersRepository.findByPhone(target));
+    if (targetType === 'email')
+    {
+        const match = await usersRepository.findByFoldedEmail(target);
+
+        return match.kind === 'none'
+            ? { exists: false }
+            : { exists: true, user: match.kind === 'account' ? match.user : undefined };
+    }
+
+    const user = await usersRepository.findByPhone(target);
+
+    return { exists: !!user, user: user ?? undefined };
 }
 
 /**
@@ -344,6 +415,7 @@ async function accountExistsForTarget(
  * prevent.
  *
  * The window is a row of `account_exists_notices`, keyed by the folded address
+ * (or `'ed1:' + lookupDigest.toString('hex')` when `identityPii` is configured)
  * so that writing it in another case is the same window. Nothing that verifies
  * a code reads it.
  *
@@ -354,22 +426,70 @@ async function accountExistsForTarget(
  *
  * @param target - Email address or E.164 phone number
  * @param targetType - Type of target (email or phone)
+ * @param matchedUser - Optional user row already loaded by the caller
  */
 export async function noticeAccountExistsOnce(
     target: string,
     targetType: VerificationTargetType,
+    matchedUser?: User,
 ): Promise<void>
 {
     const folded = normalizeVerificationTarget(target, targetType);
+    const piiConfig = getIdentityPiiConfig();
 
-    if (!await accountExistsNoticesRepository.claimWindow(folded, ACCOUNT_EXISTS_NOTICE_DEDUPE_MINUTES * 60_000))
+    if (!piiConfig || targetType !== 'email')
+    {
+        if (!await accountExistsNoticesRepository.claimWindow(folded, ACCOUNT_EXISTS_NOTICE_DEDUPE_MINUTES * 60_000))
+        {
+            return;
+        }
+
+        await deliverLinkMail(
+            { kind: 'account-exists', target: folded, targetType },
+            () => sendAccountExistsNotice(folded, targetType),
+        );
+
+        return;
+    }
+
+    const lookupDigest = await safeLookupDigestForAuthEmail(folded)
+        ?? await piiConfig.port.lookupDigestForAuthEmail(folded);
+    const digestTarget = formatDigestTarget(lookupDigest);
+
+    if (!await accountExistsNoticesRepository.claimWindow(digestTarget, ACCOUNT_EXISTS_NOTICE_DEDUPE_MINUTES * 60_000))
     {
         return;
     }
 
+    let recipientToken: string;
+    const user = matchedUser ?? (await (async () =>
+    {
+        const found = await usersRepository.findByFoldedEmail(folded);
+
+        return found.kind === 'account' ? found.user : undefined;
+    })());
+
+    if (user && isEmailPiiToken(user.email))
+    {
+        recipientToken = user.email;
+    }
+    else
+    {
+        const retentionUntil = new Date(Date.now() + ACCOUNT_EXISTS_NOTICE_DEDUPE_MINUTES * 60_000);
+        const protectedNotice = await piiConfig.port.protectAccountEmail({
+            email: folded,
+            retentionUntil,
+        });
+        if (!isEmailPiiToken(protectedNotice.emailToken))
+        {
+            throw new PlaintextEmailDisallowedError();
+        }
+        recipientToken = protectedNotice.emailToken;
+    }
+
     await deliverLinkMail(
-        { kind: 'account-exists', target: folded, targetType },
-        () => sendAccountExistsNotice(folded, targetType),
+        { kind: 'account-exists', target: recipientToken, targetType: 'email' },
+        () => sendAccountExistsNotice(recipientToken, 'email'),
     );
 }
 
@@ -419,13 +539,16 @@ export async function sendVerificationCodeService(
     // branch waits for a provider: the notice and the code both leave through
     // `auth.link-mail` or after the request, so the answer does not take longer
     // for the branch that sends something.
-    const accountExists = purpose === 'registration' && await accountExistsForTarget(target, targetType);
+    const existingCheck = purpose === 'registration'
+        ? await accountExistsForTarget(target, targetType)
+        : { exists: false };
+    const accountExists = existingCheck.exists;
     const code = accountExists ? NEVER_SENT_CODE : generateVerificationCode();
     const codeRecord = await storeVerificationCode(target, targetType, code, purpose);
 
     if (accountExists)
     {
-        await noticeAccountExistsOnce(target, targetType);
+        await noticeAccountExistsOnce(target, targetType, existingCheck.user);
     }
     else
     {
@@ -450,7 +573,7 @@ export async function verifyCodeService(params: VerifyCodeParams)
     const target = normalizeVerificationTarget(params.target, targetType);
 
     // Validate the verification code
-    const validation = await validateVerificationCode(target, code, purpose);
+    const validation = await validateVerificationCode(target, targetType, code, purpose);
 
     if (!validation.valid)
     {
@@ -464,8 +587,20 @@ export async function verifyCodeService(params: VerifyCodeParams)
         throw new InvalidVerificationCodeError({ message: 'Verification code already used or expired' });
     }
 
+    const piiConfig = getIdentityPiiConfig();
+    let tokenTarget = target;
+    if (piiConfig && targetType === 'email')
+    {
+        const lookupDigest = validation.lookupDigest ?? await safeLookupDigestForAuthEmail(target);
+        if (!lookupDigest)
+        {
+            throw new InvalidVerificationCodeError({ message: 'Invalid verification code' });
+        }
+        tokenTarget = formatDigestTarget(lookupDigest);
+    }
+
     const verificationToken = createVerificationToken({
-        target,
+        target: tokenTarget,
         targetType,
         purpose,
         codeId: validation.codeId!,

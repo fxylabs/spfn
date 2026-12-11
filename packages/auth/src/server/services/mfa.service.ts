@@ -49,6 +49,7 @@ import {
 
 import { authLogger } from '../logger';
 import { getMfaConfig, getPasskeyConfig } from '../lib/config';
+import { resolveStoredEmailPlaintext } from '../lib/identity-pii';
 import { decryptMfaSecret, encryptMfaSecret } from '../lib/mfa-cipher';
 import { generateRecoveryCodes, matchesRecoveryCode, type MintedRecoveryCode } from '../lib/recovery-codes';
 import { buildOtpauthUri, generateTotpSecret, verifyTotp } from '../lib/totp';
@@ -822,14 +823,28 @@ export async function startTotpEnrolmentService(
     credential: PrincipalCredential,
 ): Promise<TotpEnrolmentResult>
 {
-    return await runInTransaction(
+    const { secret, user } = await runInTransaction(
         () => startLockedTotpEnrolment(userId, credential),
         { context: 'auth:mfa-totp-enrol' },
     );
+
+    const resolvedEmail = await resolveStoredEmailPlaintext(user?.email, { recordSend: false });
+
+    return {
+        secret,
+        otpauthUri: buildOtpauthUri({
+            issuer: getMfaConfig().issuer,
+            accountName: resolvedEmail || user?.username || user?.phone || user?.publicId || String(userId),
+            secret,
+        }),
+    };
 }
 
 /** The enrolment's start, run in `startTotpEnrolmentService`'s transaction. */
-async function startLockedTotpEnrolment(userId: number, credential: PrincipalCredential): Promise<TotpEnrolmentResult>
+async function startLockedTotpEnrolment(
+    userId: number,
+    credential: PrincipalCredential,
+): Promise<{ secret: string; user: User | null }>
 {
     const account = await usersRepository.lockAccount(userId);
     const existing = await mfaTotpRepository.findByUserId(userId);
@@ -850,14 +865,7 @@ async function startLockedTotpEnrolment(userId: number, credential: PrincipalCre
 
     const user = await usersRepository.findById(userId);
 
-    return {
-        secret,
-        otpauthUri: buildOtpauthUri({
-            issuer: getMfaConfig().issuer,
-            accountName: user?.email || user?.username || user?.phone || user?.publicId || String(userId),
-            secret,
-        }),
-    };
+    return { secret, user: user ?? account };
 }
 
 export interface ConfirmTotpParams

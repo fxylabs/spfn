@@ -9,16 +9,23 @@ import { VERIFICATION_PURPOSES, VERIFICATION_TARGET_TYPES } from '../routes/sche
 import { text, index, integer, check } from 'drizzle-orm/pg-core';
 import { id, timestamps, enumText, utcTimestamp } from '@spfn/core/db';
 import { sql } from 'drizzle-orm';
+import { bytea } from './custom-types';
 import { authSchema } from './schema';
 
 export const verificationCodes = authSchema.table('verification_codes',
     {
         id: id(),
 
-        // Target (email or phone)
+        // Target (email, val_e_* token, or E.164 phone)
         // Email address or E.164 phone number (+821012345678)
         target: text('target').notNull(),
         targetType: enumText('target_type', VERIFICATION_TARGET_TYPES).notNull(),
+
+        // Keyed HMAC lookup digest for email target when identityPii is configured
+        targetLookupDigest: bytea('target_lookup_digest'),
+
+        // Ephemeral custody subject identifier owning this code's email token
+        targetSubjectId: text('target_subject_id'),
 
         // Verification code
         // Default: 6-digit numeric code (configurable)
@@ -55,6 +62,8 @@ export const verificationCodes = authSchema.table('verification_codes',
         // Index for quick lookup by target and purpose
         index('target_purpose_idx')
             .on(table.target, table.purpose, table.expiresAt),
+        index('verification_codes_target_digest_purpose_idx')
+            .on(table.targetLookupDigest, table.purpose, table.expiresAt),
     ],
 );
 

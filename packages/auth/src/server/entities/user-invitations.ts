@@ -14,6 +14,7 @@
 import { INVITATION_STATUSES } from '../types';
 import { text, index } from 'drizzle-orm/pg-core';
 import { id, timestamps, enumText, utcTimestamp, typedJsonb, foreignKey } from '@spfn/core/db';
+import { bytea } from './custom-types';
 import { roles } from './roles';
 import { users } from './users';
 import { authSchema } from './schema';
@@ -23,9 +24,15 @@ export const userInvitations = authSchema.table('user_invitations',
         // Primary key
         id: id(),
 
-        // Target email address for the invitation
+        // Target email address (or val_e_* token when identityPii is configured) for the invitation
         // Will become the user's email upon acceptance
         email: text('email').notNull(),
+
+        // Keyed HMAC lookup digest for email when identityPii is configured
+        emailLookupDigest: bytea('email_lookup_digest'),
+
+        // Ephemeral custody subject identifier owning this invitation's email token
+        emailSubjectId: text('email_subject_id'),
 
         // Hash of the invitation token (`hashCredential` in lib/link-credentials).
         // The token is a bearer credential — whoever holds it becomes the
@@ -84,6 +91,7 @@ export const userInvitations = authSchema.table('user_invitations',
         // Indexes for query optimization
         index('invitations_token_hash_idx').on(table.tokenHash),
         index('invitations_email_idx').on(table.email),
+        index('invitations_email_digest_idx').on(table.emailLookupDigest),
         index('invitations_status_idx').on(table.status),
         index('invitations_invited_by_idx').on(table.invitedBy),
         index('invitations_expires_at_idx').on(table.expiresAt), // For cleanup jobs

@@ -18,7 +18,7 @@
 
 import { passwordResetTokens } from '../entities/password-reset-tokens';
 import type { NewPasswordResetToken, PasswordResetToken } from '../entities/password-reset-tokens';
-import { eq, and, gt, isNull } from 'drizzle-orm';
+import { eq, and, gt, isNull, sql } from 'drizzle-orm';
 import { AccountStateRepository, type AccountWrites } from './account-state.repository';
 
 /** The reset row a spending statement names, and the account whose lock it runs under. */
@@ -30,6 +30,8 @@ export class PasswordResetTokensRepository extends AccountStateRepository
         create: { account: data => data.userId },
         createPending: { account: data => data.userId },
         issue: { exempt: 'mints the hash onto the pending row its request wrote, conditional on that row still live (not superseded, consumed or completed); it holds no other row and opens nothing — `consume` and `complete` are what spend it, under the lock' },
+        backfillTokenizedEmail: { account: (_id, userId) => userId },
+        deleteAllByUserId: { account: userId => userId },
         consume: { account: token => token.userId },
         complete: { account: token => token.userId },
         supersedeAllLiveByUserId: { account: userId => userId },
@@ -234,6 +236,71 @@ export class PasswordResetTokensRepository extends AccountStateRepository
             .returning();
 
         return result.length;
+    }
+
+    /**
+     * Delete all password reset rows belonging to `userId` (account anonymization / purge cleanup).
+     */
+    async deleteAllByUserId(userId: number): Promise<number>
+    {
+        const deleted = await this.db
+            .delete(passwordResetTokens)
+            .where(eq(passwordResetTokens.userId, userId))
+            .returning({ id: passwordResetTokens.id });
+
+        return deleted.length;
+    }
+
+    /**
+     * Stage 2 backfill helper: read a bounded batch of rows whose `email` is not yet tokenized.
+     */
+    async findPlaintextEmailBatch(
+        batchSize: number,
+        afterId: number = 0,
+    ): Promise<Array<{ id: number; userId: number; email: string }>>
+    {
+        return await this.db
+            .select({
+                id: passwordResetTokens.id,
+                userId: passwordResetTokens.userId,
+                email: passwordResetTokens.email,
+            })
+            .from(passwordResetTokens)
+            .where(sql`${passwordResetTokens.id} > ${afterId} AND ${passwordResetTokens.email} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$'`)
+            .orderBy(passwordResetTokens.id)
+            .limit(batchSize);
+    }
+
+    /**
+     * Stage 2 backfill helper: write tokenized `email` conditionally under `userId`'s account lock.
+     */
+    async backfillTokenizedEmail(id: number, userId: number, expectedEmail: string, emailToken: string): Promise<boolean>
+    {
+        const updated = await this.db
+            .update(passwordResetTokens)
+            .set({ email: emailToken })
+            .where(and(
+                eq(passwordResetTokens.id, id),
+                eq(passwordResetTokens.userId, userId),
+                eq(passwordResetTokens.email, expectedEmail),
+            ))
+            .returning({ id: passwordResetTokens.id });
+
+        return updated.length > 0;
+    }
+
+    /**
+     * Stage 3 verifier helper: count non-token `email` rows.
+     */
+    async countPlaintextEmails(): Promise<number>
+    {
+        const [row] = await this.db
+            .select({
+                count: sql<number>`count(*) filter (where ${passwordResetTokens.email} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$')`,
+            })
+            .from(passwordResetTokens);
+
+        return Number(row?.count ?? 0);
     }
 }
 

@@ -4,7 +4,7 @@
  * User invitation management for invite-only registration
  */
 
-import { onAfterCommit } from '@spfn/core/db';
+import { onAfterCommit, runInTransaction } from '@spfn/core/db';
 import { authLogger } from '../logger';
 import type { InvitationSummary } from '@spfn/auth';
 import {
@@ -13,6 +13,14 @@ import {
     rolesRepository,
 } from '../repositories';
 import { INVITATION_MAX_EXPIRY_DAYS, type InvitationStatus, type KeyAlgorithmType } from '../types';
+import { normalizeEmail } from '../helpers/email';
+import {
+    destroyIdentityPiiSubjectBestEffort,
+    getIdentityPiiConfig,
+    isEmailPiiToken,
+    PlaintextEmailDisallowedError,
+    resolveStoredEmailPlaintext,
+} from '../lib/identity-pii';
 import { hashCredential, mintCredential } from '../lib/link-credentials';
 import { runBeforeRegister } from '../lib/config';
 import { assertEmailAllowedForRole } from '../lib/role-email-domains';
@@ -188,9 +196,31 @@ async function insertInvitation(params: {
 {
     const { email, roleId, invitedBy, expiresAt, metadata } = params;
     const { secret: token, hash: tokenHash } = mintCredential();
+    const piiConfig = getIdentityPiiConfig();
+
+    let storedEmail = email;
+    let emailLookupDigest: Buffer | null = null;
+    let emailSubjectId: string | null = null;
+
+    if (piiConfig)
+    {
+        const protectedInvite = await piiConfig.port.protectAccountEmail({
+            email: normalizeEmail(email),
+            retentionUntil: expiresAt,
+        });
+        if (!isEmailPiiToken(protectedInvite.emailToken))
+        {
+            throw new PlaintextEmailDisallowedError();
+        }
+        storedEmail = protectedInvite.emailToken;
+        emailLookupDigest = protectedInvite.lookupDigest;
+        emailSubjectId = protectedInvite.subjectId;
+    }
 
     const invitation = await invitationsRepository.create({
-        email,
+        email: storedEmail,
+        emailLookupDigest,
+        emailSubjectId,
         tokenHash,
         roleId,
         invitedBy,
@@ -203,7 +233,7 @@ async function insertInvitation(params: {
     // transaction rolls back must not be mailed.
     onAfterCommit(() => invitationCreatedEvent.emit({
         invitationId: String(invitation.id),
-        email,
+        email: invitation.email,
         token,
         roleId,
         invitedBy: String(invitedBy),
@@ -379,7 +409,7 @@ interface AcceptInvitationParams
  */
 export async function acceptInvitation(params: AcceptInvitationParams)
 {
-    const password = await admitInviteePassword(params);
+    const { password, resolvedEmail } = await admitInviteePassword(params);
 
     // One transaction from the claim to the key: whatever refuses the
     // acceptance after the claim puts the invitation back to pending. An
@@ -390,14 +420,20 @@ export async function acceptInvitation(params: AcceptInvitationParams)
     return await runJudgedTransaction(async () =>
     {
         const invitation = await claimInvitation(params.token);
-        const { role, emailVerifiedAt } = await admitInvitee(invitation);
-        const newUser = await createInvitedAccount(invitation, params, password, emailVerifiedAt);
+        const { role, emailVerifiedAt } = await admitInvitee(invitation, resolvedEmail);
+        const newUser = await createInvitedAccount(invitation, resolvedEmail, params, password, emailVerifiedAt);
+
+        const piiConfig = getIdentityPiiConfig();
+        if (piiConfig && invitation.emailSubjectId)
+        {
+            await destroyIdentityPiiSubjectBestEffort(piiConfig.port, invitation.emailSubjectId, 'invitation_accepted');
+        }
 
         // After the commit, like the device event: the account must be
         // readable by the time a subscriber hears of it.
         onAfterCommit(() => invitationAcceptedEvent.emit({
             invitationId: String(invitation.id),
-            email: invitation.email,
+            email: newUser.email!,
             userId: String(newUser.id),
             roleId: Number(invitation.roleId),
             invitedBy: String(invitation.invitedBy),
@@ -427,17 +463,25 @@ export async function acceptInvitation(params: AcceptInvitationParams)
  * @throws ValidationError when the rule refuses the password
  * @throws PasswordRuleFailedError when the rule throws
  */
-async function admitInviteePassword(params: AcceptInvitationParams): Promise<AdmittedPassword>
+async function admitInviteePassword(params: AcceptInvitationParams): Promise<{ password: AdmittedPassword; resolvedEmail: string }>
 {
     const invitation = await invitationsRepository.findClaimableByTokenHash(hashCredential(params.token))
         ?? await refuseUnclaimable(params.token);
 
-    return await admitNewPassword(params.password, '/password', () => ({
+    const resolvedEmail = await resolveStoredEmailPlaintext(invitation.email, { recordSend: false });
+    if (!resolvedEmail)
+    {
+        throw new InvitationNoLongerValidError({ message: 'Invitation email is no longer available' });
+    }
+
+    const password = await admitNewPassword(params.password, '/password', () => ({
         channel: 'invitation',
         userId: null,
-        email: invitation.email,
+        email: resolvedEmail,
         phone: null,
     }));
+
+    return { password, resolvedEmail };
 }
 
 /**
@@ -479,19 +523,19 @@ async function refuseUnclaimable(token: string): Promise<never>
  * Accepting verifies the address — the account is created with it verified —
  * so the domain rule is applied to that row.
  */
-async function admitInvitee(invitation: InvitationRecord)
+async function admitInvitee(invitation: InvitationRecord, resolvedEmail: string)
 {
     await assertInviterStillAuthorizes(invitation);
     const role = (await rolesRepository.findByIdOnPrimary(invitation.roleId))!;
 
     const emailVerifiedAt = new Date();
-    assertEmailAllowedForRole({ email: invitation.email, emailVerifiedAt }, role.name);
+    assertEmailAllowedForRole({ email: resolvedEmail, emailVerifiedAt }, role.name);
 
     // App-level pre-registration policy gate — throws to reject
     // metadata 컬럼은 nullable — SQL NULL을 계약 타입(Record | undefined)에 맞게 정규화
     await runBeforeRegister({
         channel: 'invitation',
-        email: invitation.email,
+        email: resolvedEmail,
         metadata: (invitation.metadata ?? undefined) as Record<string, unknown> | undefined,
     });
 
@@ -528,13 +572,14 @@ async function assertInviterStillAuthorizes(invitation: InvitationRecord): Promi
  */
 async function createInvitedAccount(
     invitation: InvitationRecord,
+    resolvedEmail: string,
     params: AcceptInvitationParams,
     password: AdmittedPassword,
     emailVerifiedAt: Date,
 )
 {
     const newUser = await usersRepository.create({
-        email: invitation.email,
+        email: resolvedEmail,
         passwordHash: await hashAdmittedPassword(password),
         roleId: invitation.roleId,
         emailVerifiedAt, // Auto-verify invited users
@@ -688,9 +733,16 @@ export async function cancelInvitation(
             throw new ConflictError({ message: `Cannot cancel ${invitation.status} invitation` });
         }
 
-        if (!await invitationsRepository.cancel(id, cancelledBy, reason))
+        const cancelled = await invitationsRepository.cancel(id, cancelledBy, reason);
+        if (!cancelled)
         {
             throw new InvitationChangedError();
+        }
+
+        const piiConfig = getIdentityPiiConfig();
+        if (piiConfig && cancelled.emailSubjectId)
+        {
+            await destroyIdentityPiiSubjectBestEffort(piiConfig.port, cancelled.emailSubjectId, 'invitation_cancelled');
         }
 
         onAfterCommit(() => authLogger.service.info('Invitation cancelled', { invitationId: id, cancelledBy }));
@@ -706,9 +758,18 @@ export async function cancelInvitation(
  */
 export async function deleteInvitation(id: number)
 {
-    await invitationsRepository.deleteById(id);
+    await runInTransaction(async () =>
+    {
+        const deleted = await invitationsRepository.deleteById(id);
 
-    onAfterCommit(() => authLogger.service.info('Invitation deleted', { invitationId: id }));
+        const piiConfig = getIdentityPiiConfig();
+        if (deleted && piiConfig && deleted.emailSubjectId)
+        {
+            await destroyIdentityPiiSubjectBestEffort(piiConfig.port, deleted.emailSubjectId, 'invitation_deleted');
+        }
+
+        onAfterCommit(() => authLogger.service.info('Invitation deleted', { invitationId: id }));
+    }, { context: 'auth:invitation-delete' });
 }
 
 /**
@@ -770,14 +831,45 @@ export async function resendInvitation(params: {
         }
 
         const { secret: token, hash: tokenHash } = mintCredential();
-        const updated = await invitationsRepository.resend(id, invitation, tokenHash, newExpiresAt);
+        const piiConfig = getIdentityPiiConfig();
+        let emailUpdates: { email: string; emailLookupDigest: Buffer; emailSubjectId: string } | undefined;
+
+        if (piiConfig)
+        {
+            const resolved = await resolveStoredEmailPlaintext(invitation.email, { recordSend: false });
+            if (!resolved)
+            {
+                throw new InvitationNoLongerValidError({ message: 'Invitation email is no longer available' });
+            }
+
+            const protectedResend = await piiConfig.port.protectAccountEmail({
+                email: normalizeEmail(resolved),
+                retentionUntil: newExpiresAt,
+            });
+            if (!isEmailPiiToken(protectedResend.emailToken))
+            {
+                throw new PlaintextEmailDisallowedError();
+            }
+            emailUpdates = {
+                email: protectedResend.emailToken,
+                emailLookupDigest: protectedResend.lookupDigest,
+                emailSubjectId: protectedResend.subjectId,
+            };
+        }
+
+        const updated = await invitationsRepository.resend(id, invitation, tokenHash, newExpiresAt, emailUpdates);
 
         if (!updated)
         {
             throw new InvitationChangedError();
         }
 
-        announceResend(invitation, token, newExpiresAt);
+        if (piiConfig && emailUpdates && invitation.emailSubjectId && invitation.emailSubjectId !== emailUpdates.emailSubjectId)
+        {
+            await destroyIdentityPiiSubjectBestEffort(piiConfig.port, invitation.emailSubjectId, 'invitation_resent');
+        }
+
+        announceResend(updated, token, newExpiresAt);
 
         return { invitation: updated, token };
     }, { context: 'auth:invitation-resend' });

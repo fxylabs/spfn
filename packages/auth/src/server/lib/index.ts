@@ -53,3 +53,4 @@ export {
     type ProfileFieldEntry,
     type ProfileFieldsDeclaration,
 } from './profile-fields';
+export * from './identity-pii';

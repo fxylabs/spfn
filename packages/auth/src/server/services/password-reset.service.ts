@@ -41,6 +41,12 @@ import {
 } from '../repositories';
 import type { PasswordResetToken } from '../entities/password-reset-tokens';
 import { normalizeEmail } from '../helpers';
+import {
+    getIdentityPiiConfig,
+    isEmailPiiToken,
+    PlaintextEmailDisallowedError,
+    resolveStoredEmailPlaintext,
+} from '../lib/identity-pii';
 import type { AdmittedPasswordHash } from '../lib/password-rule';
 import { hashCredential, mintCredential } from '../lib/link-credentials';
 import { deliverLinkMail } from '../lib/link-mail-delivery';
@@ -219,6 +225,11 @@ export async function confirmPasswordResetService(
         authLogger.service.warn('Password reset link refused', { reason: 'unknown, spent or expired' });
 
         throw new PasswordResetLinkError();
+    }
+
+    if (getIdentityPiiConfig()?.strictTokenOnly && !isEmailPiiToken(row.email))
+    {
+        throw new PlaintextEmailDisallowedError();
     }
 
     const setupTtlMinutes = env.SPFN_AUTH_PASSWORD_RESET_SETUP_TTL_MINUTES ?? 15;
@@ -413,14 +424,19 @@ export async function completePasswordResetService(
         throw new PasswordResetSessionError();
     }
 
+    if (getIdentityPiiConfig()?.strictTokenOnly && !isEmailPiiToken(row.email))
+    {
+        throw new PlaintextEmailDisallowedError();
+    }
+
     // The app's password rule, before the account is read: asked with what the
     // setup session holds, so its answer is the same whether the account is
     // still active or not. Hashed here too, before the transaction: the hash is
     // the slow step.
-    const passwordHash = await hashAdmittedPassword(await admitNewPassword(params.password, '/password', () => ({
+    const passwordHash = await hashAdmittedPassword(await admitNewPassword(params.password, '/password', async () => ({
         channel: 'reset',
         userId: row.userId,
-        email: row.email,
+        email: await resolveStoredEmailPlaintext(row.email, { recordSend: false }),
         phone: null,
     })));
 

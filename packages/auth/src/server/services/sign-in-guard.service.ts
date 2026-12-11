@@ -41,6 +41,7 @@ import { SignInRefusedError } from '@spfn/auth/errors';
 import { authLogger } from '../logger';
 import { usersRepository } from '../repositories';
 import type { AdmissionRefusal } from '../lib/admission-refusal';
+import { getIdentityPiiConfig, safeLookupDigestForAuthEmail } from '../lib/identity-pii';
 import type { User } from '../entities/users';
 import type { KeyReach } from '../types';
 import {
@@ -312,6 +313,11 @@ async function underAccountLock<T>(
     context: string,
 ): Promise<T>
 {
+    if (attempt.identifier?.email && getIdentityPiiConfig())
+    {
+        await safeLookupDigestForAuthEmail(attempt.identifier.email);
+    }
+
     return await runInTransaction(
         async () => await work({ ...attempt, user: await lockedAccountOf(attempt) }),
         { context },

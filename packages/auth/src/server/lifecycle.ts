@@ -12,7 +12,18 @@ import type { Hono } from 'hono';
 import { ensureAdminExists } from './setup';
 import { assertAppFromThisHono } from './lib/hono-copy';
 import { authLogger } from './logger';
-import { assertRoleEmailDomainPolicy, initializeAuth, normalizeStoredEmails } from './services';
+import { describeError } from '@spfn/core/logger';
+import {
+    assertRoleEmailDomainPolicy,
+    backfillIdentityPiiEmails,
+    initializeAuth,
+    normalizeStoredEmails,
+} from './services';
+import {
+    configureIdentityPii,
+    getIdentityPiiConfig,
+    type IdentityPiiOption,
+} from './lib/identity-pii';
 import { initOneTimeTokenManager } from './lib/one-time-token';
 import { optionKeys, readOptions } from '@spfn/core/options';
 import { AUTH_INIT_OPTIONS, readInitOptions } from './services/rbac.service';
@@ -661,6 +672,13 @@ export interface AuthLifecycleOptions extends AuthInitOptions
      * ```
      */
     password?: PasswordRuleOptions;
+
+    /**
+     * Zero-dependency personal-data custody port (`IdentityPiiPort` or `IdentityPiiConfig`)
+     * for tokenizing account emails into opaque `val_e_*` tokens and keyed HMAC
+     * lookup digests across all 8 email-bearing `spfn_auth` tables (#523).
+     */
+    identityPii?: IdentityPiiOption;
 }
 
 /** Every option `createAuthLifecycle` reads: `initializeAuth`'s, and its own. */
@@ -682,6 +700,7 @@ const LIFECYCLE_OPTIONS = optionKeys<AuthLifecycleOptions>({
     passwordChange: true,
     passkey: true,
     password: true,
+    identityPii: true,
 });
 
 /**
@@ -745,6 +764,9 @@ export function createAuthLifecycle(options: AuthLifecycleOptions = {}): AuthLif
     configurePasskeyHook(read.passkey);
     // Before afterInfrastructure, where admin seeding asks it.
     configurePasswordRule(read.password);
+    // Synchronous validation (including RangeError on out-of-range backfillBatchSize)
+    // and immediate port availability for request handlers and boot hooks (#523).
+    configureIdentityPii(read.identityPii);
 
     return {
         /**
@@ -815,10 +837,19 @@ export function createAuthLifecycle(options: AuthLifecycleOptions = {}): AuthLif
             // Same reasoning, for the password rule.
             assertPasswordRuleConsistent();
 
+            const piiConfig = getIdentityPiiConfig();
+            if (piiConfig)
+            {
+                // Warm the port's lookup key outside any transaction so subsequent
+                // locked account operations never initialize KMS/custody keys inside a lock (#523).
+                await piiConfig.port.lookupDigestForAuthEmail('warmup@example.invalid');
+            }
+
             await initializeAuth(init);
             // Before any account is looked up: the repository folds addresses to
             // canonical form now, so a row still stored in mixed case would not
-            // be found by its owner.
+            // be found by its owner. Skipped in Stage 3 (`strictTokenOnly: true`),
+            // where every stored email is already an opaque `val_e_*` token.
             //
             // Reported rather than thrown. The backfill repairs old rows; it is
             // not what makes this instance able to serve, and a rolling deploy
@@ -827,17 +858,20 @@ export function createAuthLifecycle(options: AuthLifecycleOptions = {}): AuthLif
             // folding a row onto, between the conflict check and the rewrite.
             // Refusing to boot on that would take the service down to fix
             // something the next boot retries anyway.
-            try
+            if (!piiConfig?.strictTokenOnly)
             {
-                await normalizeStoredEmails();
-            }
-            catch (error)
-            {
-                authLogger.service.error(
-                    'Stored email normalization did not complete. Addresses stay as they are, so an account '
-                    + 'stored in mixed case cannot sign in until a later boot succeeds.',
-                    { error },
-                );
+                try
+                {
+                    await normalizeStoredEmails();
+                }
+                catch (error)
+                {
+                    authLogger.service.error(
+                        'Stored email normalization did not complete. Addresses stay as they are, so an account '
+                        + 'stored in mixed case cannot sign in until a later boot succeeds.',
+                        { error },
+                    );
+                }
             }
 
             // Unconditional, and safe to be: admin seeding looks an account up
@@ -848,6 +882,22 @@ export function createAuthLifecycle(options: AuthLifecycleOptions = {}): AuthLif
             // ordinary accounts — leaves an install with no administrator and
             // nothing but a log line saying so.
             await ensureAdminExists();
+
+            if (piiConfig && !piiConfig.strictTokenOnly && piiConfig.autoBackfillOnBoot)
+            {
+                try
+                {
+                    await backfillIdentityPiiEmails({ batchSize: piiConfig.backfillBatchSize });
+                }
+                catch (error)
+                {
+                    authLogger.service.error(
+                        'Identity PII email backfill did not complete during boot. Remaining legacy rows stay on '
+                        + 'dual-read until a later boot or manual backfill succeeds.',
+                        { error: describeError(error) },
+                    );
+                }
+            }
 
             // After seeding and RBAC init, so the roles it looks for and the
             // superadmins it counts are the ones this instance will serve.

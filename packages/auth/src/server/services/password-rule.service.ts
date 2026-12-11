@@ -28,6 +28,7 @@ import { PasswordRuleFailedError } from '@spfn/auth/errors';
 
 import { hashPassword } from '../helpers';
 import { identifyHookError } from '../lib/hook-error';
+import { isEmailPiiToken, resolveStoredEmailPlaintext } from '../lib/identity-pii';
 import {
     passwordRule,
     type AdmittedPassword,
@@ -56,7 +57,11 @@ export async function admitNewPassword(
 
     if (validate)
     {
-        const asked = await subject();
+        const rawAsked = await subject();
+        const resolvedEmail = isEmailPiiToken(rawAsked.email)
+            ? await resolveStoredEmailPlaintext(rawAsked.email, { recordSend: false })
+            : rawAsked.email;
+        const asked: PasswordRuleSubject = { ...rawAsked, email: resolvedEmail };
 
         assertAccepted(await Promise.resolve()
             .then(() => validate(password, asked))

@@ -5,8 +5,8 @@
  * folded address. See the entity for why it is not a verification code.
  */
 
-import { BaseRepository } from '@spfn/core/db';
-import { eq, lte } from 'drizzle-orm';
+import { BaseRepository, runInTransaction } from '@spfn/core/db';
+import { eq, lte, sql } from 'drizzle-orm';
 import { accountExistsNotices } from '../entities/account-exists-notices';
 
 export class AccountExistsNoticesRepository extends BaseRepository
@@ -41,6 +41,65 @@ export class AccountExistsNoticesRepository extends BaseRepository
     async deleteByTarget(target: string): Promise<void>
     {
         await this.db.delete(accountExistsNotices).where(eq(accountExistsNotices.target, target));
+    }
+
+    /**
+     * Stage 2 backfill helper: read a bounded batch of email notice rows still holding `@` in `target`.
+     */
+    async findPlaintextEmailBatch(batchSize: number): Promise<Array<{ target: string; sentAt: Date }>>
+    {
+        return await this.db
+            .select()
+            .from(accountExistsNotices)
+            .where(sql`${accountExistsNotices.target} LIKE '%@%'`)
+            .orderBy(accountExistsNotices.target)
+            .limit(batchSize);
+    }
+
+    /**
+     * Stage 2 backfill helper: convert a plaintext email `target` row into `digestTarget` (`ed1:<hex>`),
+     * merging `GREATEST(sent_at)` on collision and deleting the plaintext row atomically.
+     */
+    async migratePlaintextToDigestTarget(plaintextTarget: string, digestTarget: string, sentAt: Date): Promise<boolean>
+    {
+        return await runInTransaction(async () =>
+        {
+            const deleted = await this.db
+                .delete(accountExistsNotices)
+                .where(eq(accountExistsNotices.target, plaintextTarget))
+                .returning({ sentAt: accountExistsNotices.sentAt });
+
+            if (deleted.length === 0)
+            {
+                return false;
+            }
+
+            const effectiveSentAt = deleted[0]!.sentAt > sentAt ? deleted[0]!.sentAt : sentAt;
+
+            await this.db
+                .insert(accountExistsNotices)
+                .values({ target: digestTarget, sentAt: effectiveSentAt })
+                .onConflictDoUpdate({
+                    target: accountExistsNotices.target,
+                    set: { sentAt: sql`GREATEST(${accountExistsNotices.sentAt}, excluded.sent_at)` },
+                });
+
+            return true;
+        }, { context: 'auth:account-exists-notice-backfill' });
+    }
+
+    /**
+     * Stage 3 verifier helper: count rows whose `target` contains `@` (plaintext email).
+     */
+    async countPlaintextEmailTargets(): Promise<number>
+    {
+        const [row] = await this.db
+            .select({
+                count: sql<number>`count(*) filter (where ${accountExistsNotices.target} like '%@%')`,
+            })
+            .from(accountExistsNotices);
+
+        return Number(row?.count ?? 0);
     }
 }
 

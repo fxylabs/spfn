@@ -33,6 +33,8 @@ import {
     passkeysRepository,
     deviceAuthorizationsRepository,
     deviceLinksRepository,
+    passwordResetTokensRepository,
+    signupLinkTokensRepository,
     socialAccountsRepository,
     userProfilesRepository,
     userSettingsRepository,
@@ -44,6 +46,16 @@ import type { User } from '../entities/users';
 import type { AccountDeletionRequest } from '../entities/account-deletion-requests';
 import type { AccountDeletionRequestedBy } from '../types';
 import { verifyPassword, getDummyPasswordHash, normalizeEmail } from '../helpers';
+import {
+    destroyIdentityPiiSubjectBestEffort,
+    formatDigestTarget,
+    getIdentityPiiConfig,
+    isDigestTarget,
+    isEmailPiiToken,
+    matchesVerificationTokenEmailTarget,
+    resolveStoredEmailPlaintext,
+    safeLookupDigestForAuthEmail,
+} from '../lib/identity-pii';
 import { validateVerificationToken, type VerificationTokenPayload } from './verification.service';
 import { revokeAllOAuth2GrantsForUser } from './oauth2-grant.service';
 import { setAccountDeletion } from './user.service';
@@ -209,7 +221,7 @@ async function proveAccountHolder(found: User | null, params: CancelAccountDelet
     if (params.verificationToken)
     {
         const token = deletionToken(params.verificationToken);
-        if (!found || addressOf(found, token.targetType) !== token.target)
+        if (!found || !await holderMatchesVerificationToken(found, token))
         {
             throw new VerificationTokenTargetMismatchError();
         }
@@ -271,10 +283,50 @@ function deletionToken(verificationToken: string): VerificationTokenPayload
     return token;
 }
 
-/** The account's address of a kind, in the form a verification token carries it. */
-function addressOf(user: User, targetType: VerificationTokenPayload['targetType']): string | null
+/** Whether an account's stored contact matches the target claim of a verification token. */
+async function holderMatchesVerificationToken(user: User, token: VerificationTokenPayload): Promise<boolean>
 {
-    return targetType === 'email' ? user.email && normalizeEmail(user.email) : user.phone;
+    if (token.targetType !== 'email')
+    {
+        return Boolean(user.phone) && user.phone === token.target;
+    }
+
+    const piiConfig = getIdentityPiiConfig();
+    if (!piiConfig)
+    {
+        return user.email !== null
+            && !isDigestTarget(token.target)
+            && !isEmailPiiToken(token.target)
+            && normalizeEmail(user.email) === token.target;
+    }
+
+    if (user.emailLookupDigest)
+    {
+        if (token.target === formatDigestTarget(user.emailLookupDigest))
+        {
+            return true;
+        }
+        if (piiConfig.strictTokenOnly)
+        {
+            return false;
+        }
+        const resolved = await resolveStoredEmailPlaintext(user.email, { recordSend: false });
+
+        return resolved !== null
+            && !isDigestTarget(token.target)
+            && !isEmailPiiToken(token.target)
+            && normalizeEmail(resolved) === token.target;
+    }
+
+    if (piiConfig.strictTokenOnly || !user.email || isEmailPiiToken(user.email))
+    {
+        return false;
+    }
+
+    const normalized = normalizeEmail(user.email);
+    const digest = await safeLookupDigestForAuthEmail(normalized);
+
+    return matchesVerificationTokenEmailTarget(token.target, normalized, digest);
 }
 
 // ============================================================================
@@ -544,7 +596,7 @@ export async function cancelAccountDeletionService(
 
     assertOwnsTransactions('cancelAccountDeletionService');
 
-    const claim = (holder: ProvenHolder) => runInTransaction(() => claimCancellation(holder), { context: 'auth:deletion-cancel' });
+    const claim = (holder: ProvenHolder) => runInTransaction(() => claimCancellation(holder, email), { context: 'auth:deletion-cancel' });
     const { user, proof } = await proveAccountHolder(await usersRepository.findByEmailOrPhoneOnPrimary(email, phone), params);
 
     // A password hash that moved since it was verified (read on a replica, or
@@ -585,7 +637,7 @@ export async function cancelAccountDeletionService(
  *   when the token was spent already
  * @returns false, with nothing written, when the password hash moved since it was verified
  */
-async function claimCancellation({ user, proof }: ProvenHolder): Promise<boolean>
+async function claimCancellation({ user, proof }: ProvenHolder, requestedEmail?: string): Promise<boolean>
 {
     const locked = await usersRepository.lockAccount(user.id);
     if (locked?.deletion !== 'pending')
@@ -598,9 +650,48 @@ async function claimCancellation({ user, proof }: ProvenHolder): Promise<boolean
         return false;
     }
 
-    if (proof.kind === 'token' && !await verificationCodesRepository.spendToken(proof.token.codeId, proof.token.target, 'account_deletion'))
+    if (proof.kind === 'token')
     {
-        throw new InvalidVerificationTokenError();
+        if (!await holderMatchesVerificationToken(locked, proof.token))
+        {
+            throw new VerificationTokenTargetMismatchError();
+        }
+
+        const piiConfig = getIdentityPiiConfig();
+        if (piiConfig && proof.token.targetType === 'email')
+        {
+            const lookupDigest = locked.emailLookupDigest ?? (locked.email && !isEmailPiiToken(locked.email)
+                ? await safeLookupDigestForAuthEmail(locked.email)
+                : null);
+            const legacyPlaintextEmail = !piiConfig.strictTokenOnly
+                ? (requestedEmail ?? (!isEmailPiiToken(locked.email)
+                    ? locked.email
+                    : await resolveStoredEmailPlaintext(locked.email, { recordSend: false })))
+                : null;
+            const spentOutcome = await verificationCodesRepository.spendTokenAndReturnSubject(
+                proof.token.codeId,
+                proof.token.target,
+                'account_deletion',
+                lookupDigest,
+                legacyPlaintextEmail,
+            );
+            if (!spentOutcome.spent)
+            {
+                throw new InvalidVerificationTokenError();
+            }
+            if (spentOutcome.targetSubjectId)
+            {
+                await destroyIdentityPiiSubjectBestEffort(
+                    piiConfig.port,
+                    spentOutcome.targetSubjectId,
+                    'verification_token_spent',
+                );
+            }
+        }
+        else if (!await verificationCodesRepository.spendToken(proof.token.codeId, proof.token.target, 'account_deletion'))
+        {
+            throw new InvalidVerificationTokenError();
+        }
     }
 
     const pendingRequest = await accountDeletionRequestsRepository.findPendingByUserId(user.id);
@@ -665,16 +756,34 @@ async function anonymizeUser(user: User): Promise<void>
         throw new DeletionNotRequestedError();
     }
 
-    await usersRepository.updateById(user.id, {
-        email: `deleted-${user.publicId}@deleted.invalid`,
-        phone: null,
-        username: null,
-        passwordHash: null,
-        deletedAt: new Date(),
-        deletedBy: 'system:auth.deletion.purge',
-    });
+    const piiConfig = getIdentityPiiConfig();
+    if (piiConfig)
+    {
+        await usersRepository.updateById(user.id, {
+            email: null,
+            emailLookupDigest: null,
+            emailSubjectId: null,
+            phone: null,
+            username: null,
+            passwordHash: null,
+            deletedAt: new Date(),
+            deletedBy: 'system:auth.deletion.purge',
+        });
+    }
+    else
+    {
+        await usersRepository.updateById(user.id, {
+            email: `deleted-${user.publicId}@deleted.invalid`,
+            phone: null,
+            username: null,
+            passwordHash: null,
+            deletedAt: new Date(),
+            deletedBy: 'system:auth.deletion.purge',
+        });
+    }
 
     await socialAccountsRepository.deleteAllByUserId(user.id);
+    await passwordResetTokensRepository.deleteAllByUserId(user.id);
     await keysRepository.deleteAllByUserId(user.id);
     // Passkeys go with the other credentials: an anonymized row keeping one
     // would leave a credential that still names this account to an
@@ -762,13 +871,60 @@ async function destroyPendingAccount(userId: number, requestId: number, config: 
         await anonymizeUser(user);
     }
 
-    // Codes and account-exists notice windows have no userId FK (target-keyed)
-    // — clean up regardless of strategy so neither lingers for a reused
-    // email/phone.
-    for (const target of [user.email, user.phone].filter((value): value is string => !!value))
+    const piiConfig = getIdentityPiiConfig();
+    if (piiConfig)
     {
-        await verificationCodesRepository.deleteByTarget(target);
-        await accountExistsNoticesRepository.deleteByTarget(target);
+        if (user.emailSubjectId)
+        {
+            await destroyIdentityPiiSubjectBestEffort(piiConfig.port, user.emailSubjectId, 'account_purged');
+        }
+
+        const lookupDigest = user.emailLookupDigest ?? (
+            user.email && !isEmailPiiToken(user.email)
+                ? await safeLookupDigestForAuthEmail(user.email)
+                : null
+        );
+        const emailTargets = user.email ? [user.email] : [];
+
+        const codeSubjects = await verificationCodesRepository.deleteByLookupDigestAndTargets(lookupDigest, emailTargets);
+        for (const subjectId of codeSubjects)
+        {
+            await destroyIdentityPiiSubjectBestEffort(piiConfig.port, subjectId, 'account_purged');
+        }
+
+        const signupSubjects = await signupLinkTokensRepository.deleteByLookupDigestAndEmail(lookupDigest, user.email);
+        for (const subjectId of signupSubjects)
+        {
+            await destroyIdentityPiiSubjectBestEffort(piiConfig.port, subjectId, 'account_purged');
+        }
+
+        if (lookupDigest)
+        {
+            await accountExistsNoticesRepository.deleteByTarget(formatDigestTarget(lookupDigest));
+        }
+        if (user.email)
+        {
+            await accountExistsNoticesRepository.deleteByTarget(user.email);
+        }
+        if (user.phone)
+        {
+            await verificationCodesRepository.deleteByTarget(user.phone);
+            await accountExistsNoticesRepository.deleteByTarget(user.phone);
+        }
+    }
+    else
+    {
+        // Codes, signup links, and account-exists notice windows have no userId FK (target-keyed)
+        // — clean up regardless of strategy so none lingers for a reused email/phone.
+        if (user.email)
+        {
+            await signupLinkTokensRepository.deleteByEmail(user.email);
+        }
+        for (const target of [user.email, user.phone].filter((value): value is string => !!value))
+        {
+            await verificationCodesRepository.deleteByTarget(target);
+            await accountExistsNoticesRepository.deleteByTarget(target);
+        }
     }
 
     return user.publicId;

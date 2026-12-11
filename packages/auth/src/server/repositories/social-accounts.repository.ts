@@ -5,7 +5,7 @@
  * BaseRepository를 상속받아 자동 트랜잭션 컨텍스트 지원 및 Read/Write 분리
  */
 
-import { eq, and } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import { AccountStateRepository, type AccountWrites } from './account-state.repository';
 
 import { userSocialAccounts, type NewUserSocialAccount, type UserSocialAccount } from '../entities';
@@ -50,6 +50,7 @@ export class SocialAccountsRepository extends AccountStateRepository
 {
     static override readonly accountWrites: AccountWrites<SocialAccountsRepository> = {
         rotateTokens: { exempt: 'a re-encryption of the provider\'s own tokens (and display handle): no admission or sign-in here reads them, and the identity columns — account, provider, provider user id — are not written; conditional on the ciphertext read' },
+        backfillProviderEmail: { account: (_id, userId) => userId },
         createIfAbsent: { account: data => data.userId },
         updateTokens: { exempt: 'the provider\'s own tokens (and display handle): no admission or sign-in here reads them, and the identity columns — account, provider, provider user id — are not written' },
         deleteById: { account: link => link.userId },
@@ -319,6 +320,58 @@ export class SocialAccountsRepository extends AccountStateRepository
             .returning();
 
         return result.length;
+    }
+
+    /**
+     * Stage 2 backfill helper: read a bounded batch of rows whose `provider_email` is non-null and not yet tokenized.
+     */
+    async findPlaintextProviderEmailBatch(
+        batchSize: number,
+        afterId: number = 0,
+    ): Promise<Array<{ id: number; userId: number; providerEmail: string }>>
+    {
+        return await this.db
+            .select({
+                id: userSocialAccounts.id,
+                userId: userSocialAccounts.userId,
+                providerEmail: sql<string>`${userSocialAccounts.providerEmail}`,
+            })
+            .from(userSocialAccounts)
+            .where(sql`${userSocialAccounts.id} > ${afterId} AND ${userSocialAccounts.providerEmail} IS NOT NULL AND ${userSocialAccounts.providerEmail} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$'`)
+            .orderBy(userSocialAccounts.id)
+            .limit(batchSize);
+    }
+
+    /**
+     * Stage 2 backfill helper: write tokenized `provider_email` conditionally under `userId`'s account lock.
+     */
+    async backfillProviderEmail(id: number, userId: number, expectedEmail: string, emailToken: string): Promise<boolean>
+    {
+        const updated = await this.db
+            .update(userSocialAccounts)
+            .set({ providerEmail: emailToken })
+            .where(and(
+                eq(userSocialAccounts.id, id),
+                eq(userSocialAccounts.userId, userId),
+                eq(userSocialAccounts.providerEmail, expectedEmail),
+            ))
+            .returning({ id: userSocialAccounts.id });
+
+        return updated.length > 0;
+    }
+
+    /**
+     * Stage 3 verifier helper: count non-token `provider_email` rows.
+     */
+    async countPlaintextProviderEmails(): Promise<number>
+    {
+        const [row] = await this.db
+            .select({
+                count: sql<number>`count(*) filter (where ${userSocialAccounts.providerEmail} is not null and ${userSocialAccounts.providerEmail} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$')`,
+            })
+            .from(userSocialAccounts);
+
+        return Number(row?.count ?? 0);
     }
 }
 

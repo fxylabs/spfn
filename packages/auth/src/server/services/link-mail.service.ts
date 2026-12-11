@@ -25,6 +25,7 @@
 import { env } from '@spfn/auth/config';
 import { sendEmail, sendSMS } from '@spfn/notification/server';
 import { authLogger } from '../logger';
+import { resolveStoredEmailPlaintext } from '../lib/identity-pii';
 import { buildConfirmUrl, mintCredential } from '../lib/link-credentials';
 import { passwordResetTokensRepository, signupLinkTokensRepository, verificationCodesRepository } from '../repositories';
 import type { VerificationTargetType } from '../routes/schema';
@@ -60,8 +61,20 @@ export async function issueSignupLink(rowId: number): Promise<void>
         return;
     }
 
+    const recipient = await resolveStoredEmailPlaintext(row.email, {
+        recordSend: true,
+        reason: 'signup_link',
+    });
+
+    if (!recipient)
+    {
+        authLogger.service.info('Signup link not sent', { reason: 'recipient subject destroyed' });
+
+        return;
+    }
+
     const result = await sendEmail({
-        to: row.email,
+        to: recipient,
         template: 'signup-link',
         data: {
             confirmUrl: buildConfirmUrl(env.SPFN_AUTH_SIGNUP_CONFIRM_PATH || '/signup/confirm', secret),
@@ -96,8 +109,20 @@ export async function issuePasswordResetLink(rowId: number): Promise<void>
         return;
     }
 
+    const recipient = await resolveStoredEmailPlaintext(row.email, {
+        recordSend: true,
+        reason: 'password_reset',
+    });
+
+    if (!recipient)
+    {
+        authLogger.service.info('Password reset link not sent', { reason: 'recipient subject destroyed' });
+
+        return;
+    }
+
     const result = await sendEmail({
-        to: row.email,
+        to: recipient,
         template: 'password-reset',
         data: {
             confirmUrl: buildConfirmUrl(env.SPFN_AUTH_PASSWORD_RESET_CONFIRM_PATH || '/password/reset', secret),
@@ -126,9 +151,25 @@ export async function sendAccountExistsNotice(
     targetType: VerificationTargetType,
 ): Promise<void>
 {
+    let recipient = target;
+    if (targetType === 'email')
+    {
+        const resolved = await resolveStoredEmailPlaintext(target, {
+            recordSend: true,
+            reason: 'account_exists_notice',
+        });
+        if (!resolved)
+        {
+            authLogger.service.info('Account-exists notice not sent', { reason: 'recipient subject destroyed' });
+
+            return;
+        }
+        recipient = resolved;
+    }
+
     const result = targetType === 'email'
-        ? await sendEmail({ to: target, template: 'account-exists', data: {} })
-        : await sendSMS({ to: target, template: 'account-exists', data: {} });
+        ? await sendEmail({ to: recipient, template: 'account-exists', data: {} })
+        : await sendSMS({ to: recipient, template: 'account-exists', data: {} });
 
     if (!result.success)
     {
@@ -161,14 +202,30 @@ export async function sendVerificationCode(rowId: number): Promise<void>
         return;
     }
 
+    let recipient = row.target;
+    if (row.targetType === 'email')
+    {
+        const resolved = await resolveStoredEmailPlaintext(row.target, {
+            recordSend: true,
+            reason: 'verification_code',
+        });
+        if (!resolved)
+        {
+            authLogger.service.info('Verification code not sent', { reason: 'recipient subject destroyed' });
+
+            return;
+        }
+        recipient = resolved;
+    }
+
     const result = row.targetType === 'email'
         ? await sendEmail({
-            to: row.target,
+            to: recipient,
             template: 'verification-code',
             data: { code: row.code, purpose: row.purpose, expiresInMinutes: VERIFICATION_CODE_EXPIRY_MINUTES },
         })
         : await sendSMS({
-            to: row.target,
+            to: recipient,
             template: 'verification-code',
             data: { code: row.code, expiresInMinutes: VERIFICATION_CODE_EXPIRY_MINUTES },
         });

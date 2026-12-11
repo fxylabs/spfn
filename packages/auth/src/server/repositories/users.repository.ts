@@ -5,10 +5,10 @@
  * BaseRepository를 상속받아 자동 트랜잭션 컨텍스트 지원 및 Read/Write 분리
  */
 
-import { eq, and, inArray, isNull, notExists, sql, type EmptyRelations, type SQL } from 'drizzle-orm';
+import { eq, and, or, inArray, isNull, notExists, sql, type EmptyRelations, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
-import type { RepositoryDatabase } from '@spfn/core/db';
+import { runInTransaction, type RepositoryDatabase } from '@spfn/core/db';
 import { EntityNotFoundError, NotFoundError } from '@spfn/core/errors';
 
 import { rolePermissions, roles, NewUser, users, permissions, userPermissions, type User } from '../entities';
@@ -16,6 +16,14 @@ import { userPublicKeys, type UserPublicKey } from '../entities/user-public-keys
 import { oauth2Grants, type OAuth2Grant } from '../entities/oauth2-grants';
 import { normalizeEmail, normalizeOptionalEmail } from '../helpers/email';
 import { AccountBusyError } from '@spfn/auth/errors';
+import {
+    advisoryLockKeysFromDigest,
+    getIdentityPiiConfig,
+    isDigestTarget,
+    isEmailPiiToken,
+    PlaintextEmailDisallowedError,
+    safeLookupDigestForAuthEmail,
+} from '../lib/identity-pii';
 import { isLockTimeout } from '../lib/lock-timeout';
 import type { AdmittedPasswordHash } from '../lib/password-rule';
 import { lockingRoot, recordAccountLock, type AccountLockMethod } from './account-lock';
@@ -215,6 +223,79 @@ function emailOrPhoneEquals(email?: string, phone?: string): SQL
 }
 
 /**
+ * Raise a synthetic Postgres unique-violation (`SQLSTATE 23505`) when a Stage 1–2
+ * token write collides with an unbackfilled legacy row (`email_lookup_digest IS NULL`),
+ * without quoting any email address in the error text.
+ */
+function createLegacyEmailUniqueViolation(constraint: string): Error
+{
+    const driverError = Object.assign(
+        new Error(`duplicate key value violates unique constraint "${constraint}"`),
+        {
+            code: '23505',
+            constraint_name: constraint,
+            constraint,
+        },
+    );
+
+    return new Error(`Failed query: unique constraint "${constraint}" violated`, { cause: driverError });
+}
+
+/**
+ * Dual-read / strict-token predicate for matching `users` by email when `identityPii` is active.
+ */
+function identityPiiEmailWhere(
+    email: string,
+    lookupDigest: Buffer | null,
+    strictTokenOnly: boolean,
+    columns: { email: AnyPgColumn; emailLookupDigest: AnyPgColumn } = {
+        email: users.email,
+        emailLookupDigest: users.emailLookupDigest,
+    },
+): SQL
+{
+    const normalizedEmail = normalizeEmail(email);
+    if (isEmailPiiToken(email) || isEmailPiiToken(normalizedEmail) || isDigestTarget(normalizedEmail))
+    {
+        return sql`false`;
+    }
+
+    if (strictTokenOnly)
+    {
+        return lookupDigest ? eq(columns.emailLookupDigest, lookupDigest) : sql`false`;
+    }
+
+    const legacyMatch = and(isNull(columns.emailLookupDigest), foldedEmailEquals(normalizedEmail, columns.email))!;
+
+    return lookupDigest
+        ? or(eq(columns.emailLookupDigest, lookupDigest), legacyMatch)!
+        : legacyMatch;
+}
+
+/**
+ * Constant-parameter lock predicate for `lockAccountByEmailOrPhone` when `identityPii` is active (#486).
+ */
+function identityPiiLockEmailWhere(email: string, lookupDigest: Buffer | null, strictTokenOnly: boolean): SQL
+{
+    const normalizedEmail = normalizeEmail(email);
+    if (isEmailPiiToken(email) || isEmailPiiToken(normalizedEmail) || isDigestTarget(normalizedEmail))
+    {
+        return sql`(${users.emailLookupDigest} = ${Buffer.alloc(32)} AND false)`;
+    }
+
+    const digestCondition = lookupDigest
+        ? eq(users.emailLookupDigest, lookupDigest)
+        : sql`(${users.emailLookupDigest} = ${Buffer.alloc(32)} AND false)`;
+
+    if (strictTokenOnly)
+    {
+        return digestCondition;
+    }
+
+    return or(digestCondition, and(isNull(users.emailLookupDigest), foldedEmailEquals(normalizedEmail)))!;
+}
+
+/**
  * Users Repository 클래스
  *
  * BaseRepository를 상속받아 다음 기능을 제공:
@@ -228,7 +309,11 @@ export class UsersRepository extends AccountStateRepository
         lockAccountWhere: { exempt: 'the lock statement itself (lockAccount, lockAccountByEmailOrPhone), and the transaction-local lock_timeout set around it' },
         create: { exempt: 'a new account: no other transaction can name its row before this one commits' },
         normalizeEmailsExcept: { exempt: 'the boot backfill of email casing (normalizeStoredEmails), which under a rolling deploy runs while other instances serve: it writes no status, key generation or password, and folds in batches of EMAIL_NORMALIZATION_BATCH rows, one short statement each, so a lockAccount waits behind one batch at most rather than a table-wide rewrite' },
+        scrubDeletedSyntheticEmails: { exempt: 'the identity PII email backfill scrubbing synthetic deleted-*@deleted.invalid placeholders on already-deleted rows: writes no status, key generation or password' },
+        acquireEmailDigestAdvisoryLock: { exempt: 'transaction-scoped PostgreSQL advisory lock on email lookup digest keys: writes no table row' },
+        backfillProtectedEmailRow: { account: id => id },
         fillEmailIfUnheld: { account: id => id },
+        setEmailSubjectIdIfNull: { account: id => id },
         updateById: { account: id => id },
         updatePassword: { account: id => id },
         replaceVerifiedPasswordHash: { account: id => id },
@@ -300,7 +385,20 @@ export class UsersRepository extends AccountStateRepository
      */
     async lockAccountByEmailOrPhone(email?: string, phone?: string): Promise<User | null>
     {
-        return await this.lockAccountWhere('lockAccountByEmailOrPhone', emailOrPhoneEquals(email, phone));
+        // Check transaction context synchronously before any async digest computation
+        // so calling outside a transaction fails immediately with 0 side effects (#494).
+        lockingRoot('lockAccountByEmailOrPhone');
+
+        const piiConfig = getIdentityPiiConfig();
+        if (!email || !piiConfig)
+        {
+            return await this.lockAccountWhere('lockAccountByEmailOrPhone', emailOrPhoneEquals(email, phone));
+        }
+
+        const lookupDigest = isEmailPiiToken(email) ? null : await safeLookupDigestForAuthEmail(email);
+        const where = identityPiiLockEmailWhere(email, lookupDigest, piiConfig.strictTokenOnly);
+
+        return await this.lockAccountWhere('lockAccountByEmailOrPhone', where, undefined, true);
     }
 
     /**
@@ -310,7 +408,12 @@ export class UsersRepository extends AccountStateRepository
      * names the account (`id`), so a second account is refused before its
      * statement; otherwise once the row is known.
      */
-    private async lockAccountWhere(method: AccountLockMethod, where: SQL, id?: number): Promise<User | null>
+    private async lockAccountWhere(
+        method: AccountLockMethod,
+        where: SQL,
+        id?: number,
+        limitOne: boolean = false,
+    ): Promise<User | null>
     {
         const root = lockingRoot(method, id);
 
@@ -322,11 +425,14 @@ export class UsersRepository extends AccountStateRepository
         const [setting] = await this.db.execute<{ previous: string }>(
             sql`select current_setting('lock_timeout') as previous, set_config('lock_timeout', ${String(ACCOUNT_LOCK_TIMEOUT_MS)}, true)`,
         );
-        const result = await this.db
+        const baseQuery = this.db
             .select()
             .from(users)
-            .where(where)
-            .for('no key update')
+            .where(where);
+        const query = limitOne
+            ? baseQuery.orderBy(users.id).limit(1).for('no key update')
+            : baseQuery.for('no key update');
+        const result = await query
             .catch((error: unknown) => Promise.reject(isLockTimeout(error) ? new AccountBusyError() : error));
 
         await this.db.execute(sql`select set_config('lock_timeout', ${setting!.previous}, true)`);
@@ -380,10 +486,30 @@ export class UsersRepository extends AccountStateRepository
      */
     async findByEmail(email: string)
     {
+        const piiConfig = getIdentityPiiConfig();
+        if (!piiConfig)
+        {
+            const result = await this.readDb
+                .select()
+                .from(users)
+                .where(eq(users.email, normalizeEmail(email)))
+                .limit(1);
+
+            return result[0] ?? null;
+        }
+
+        const lookupDigest = isEmailPiiToken(email) ? null : await safeLookupDigestForAuthEmail(email);
+        const normalizedEmail = normalizeEmail(email);
         const result = await this.readDb
             .select()
             .from(users)
-            .where(eq(users.email, normalizeEmail(email)))
+            .where(identityPiiEmailWhere(email, lookupDigest, piiConfig.strictTokenOnly))
+            .orderBy(
+                piiConfig.strictTokenOnly || isEmailPiiToken(email)
+                    ? users.id
+                    : sql`(${lookupDigest ? sql`${users.emailLookupDigest} = ${lookupDigest}` : sql`false`} OR ${users.email} = ${normalizedEmail}) DESC`,
+                users.id,
+            )
             .limit(1);
 
         return result[0] ?? null;
@@ -407,10 +533,23 @@ export class UsersRepository extends AccountStateRepository
      */
     async findByEmailInAnyStoredForm(email: string)
     {
+        const piiConfig = getIdentityPiiConfig();
+        if (!piiConfig)
+        {
+            const result = await this.db
+                .select()
+                .from(users)
+                .where(foldedEmailEquals(normalizeEmail(email)))
+                .limit(1);
+
+            return result[0] ?? null;
+        }
+
+        const lookupDigest = isEmailPiiToken(email) ? null : await safeLookupDigestForAuthEmail(email);
         const result = await this.db
             .select()
             .from(users)
-            .where(foldedEmailEquals(normalizeEmail(email)))
+            .where(identityPiiEmailWhere(email, lookupDigest, piiConfig.strictTokenOnly))
             .limit(1);
 
         return result[0] ?? null;
@@ -434,12 +573,58 @@ export class UsersRepository extends AccountStateRepository
      */
     async findByFoldedEmail(email: string): Promise<FoldedEmailMatch>
     {
+        const piiConfig = getIdentityPiiConfig();
+        if (!piiConfig)
+        {
+            const normalizedEmail = normalizeEmail(email);
+            const [first, second] = await this.readDb
+                .select()
+                .from(users)
+                .where(foldedEmailEquals(normalizedEmail))
+                .orderBy(sql`(${users.email} = ${normalizedEmail}) DESC`, users.id)
+                .limit(2);
+
+            if (!first)
+            {
+                return { kind: 'none' };
+            }
+
+            return !second || first.email === normalizedEmail
+                ? { kind: 'account', user: first }
+                : { kind: 'ambiguous' };
+        }
+
+        if (isEmailPiiToken(email) || isEmailPiiToken(normalizeEmail(email)))
+        {
+            return { kind: 'none' };
+        }
+
+        const lookupDigest = await safeLookupDigestForAuthEmail(email);
+        if (piiConfig.strictTokenOnly)
+        {
+            if (!lookupDigest)
+            {
+                return { kind: 'none' };
+            }
+
+            const [user] = await this.readDb
+                .select()
+                .from(users)
+                .where(eq(users.emailLookupDigest, lookupDigest))
+                .limit(1);
+
+            return user ? { kind: 'account', user } : { kind: 'none' };
+        }
+
         const normalizedEmail = normalizeEmail(email);
         const [first, second] = await this.readDb
             .select()
             .from(users)
-            .where(foldedEmailEquals(normalizedEmail))
-            .orderBy(sql`(${users.email} = ${normalizedEmail}) DESC`, users.id)
+            .where(identityPiiEmailWhere(email, lookupDigest, false))
+            .orderBy(
+                sql`(${lookupDigest ? sql`${users.emailLookupDigest} = ${lookupDigest}` : sql`false`} OR ${users.email} = ${normalizedEmail}) DESC`,
+                users.id,
+            )
             .limit(2);
 
         if (!first)
@@ -447,7 +632,13 @@ export class UsersRepository extends AccountStateRepository
             return { kind: 'none' };
         }
 
-        return !second || first.email === normalizedEmail
+        const firstIsCanonical = (
+            lookupDigest !== null
+            && first.emailLookupDigest !== null
+            && Buffer.compare(first.emailLookupDigest, lookupDigest) === 0
+        ) || first.email === normalizedEmail;
+
+        return !second || firstIsCanonical
             ? { kind: 'account', user: first }
             : { kind: 'ambiguous' };
     }
@@ -526,10 +717,24 @@ export class UsersRepository extends AccountStateRepository
             return null;
         }
 
+        const piiConfig = getIdentityPiiConfig();
+        if (!email || !piiConfig)
+        {
+            const result = await db
+                .select()
+                .from(users)
+                .where(emailOrPhoneEquals(email, phone))
+                .limit(1);
+
+            return result[0] ?? null;
+        }
+
+        const lookupDigest = isEmailPiiToken(email) ? null : await safeLookupDigestForAuthEmail(email);
         const result = await db
             .select()
             .from(users)
-            .where(emailOrPhoneEquals(email, phone))
+            .where(identityPiiEmailWhere(email, lookupDigest, piiConfig.strictTokenOnly))
+            .orderBy(users.id)
             .limit(1);
 
         return result[0] ?? null;
@@ -712,7 +917,70 @@ export class UsersRepository extends AccountStateRepository
      */
     async create(data: NewUserRow)
     {
-        return await this._create(users, { ...data, email: normalizeOptionalEmail(data.email) });
+        const piiConfig = getIdentityPiiConfig();
+        if (!piiConfig)
+        {
+            return await this._create(users, { ...data, email: normalizeOptionalEmail(data.email) });
+        }
+
+        if (!data.email)
+        {
+            return await this._create(users, { ...data, email: data.email ?? null });
+        }
+
+        if (isEmailPiiToken(data.email))
+        {
+            if (!data.emailLookupDigest)
+            {
+                throw new PlaintextEmailDisallowedError('Identity PII email token write requires emailLookupDigest');
+            }
+
+            return await this._create(users, {
+                ...data,
+                email: data.email,
+                emailLookupDigest: data.emailLookupDigest,
+                emailSubjectId: data.emailSubjectId ?? null,
+            });
+        }
+
+        const normalizedPlaintext = normalizeEmail(data.email);
+        const precomputedDigest = await piiConfig.port.lookupDigestForAuthEmail(normalizedPlaintext);
+
+        return await runInTransaction(async () =>
+        {
+            if (!piiConfig.strictTokenOnly)
+            {
+                const [k1, k2] = advisoryLockKeysFromDigest(precomputedDigest);
+                await this.db.execute(sql`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`);
+
+                const legacyHolder = await this.db
+                    .select({ id: users.id })
+                    .from(users)
+                    .where(and(isNull(users.emailLookupDigest), foldedEmailEquals(normalizedPlaintext)))
+                    .limit(1);
+
+                if (legacyHolder.length > 0)
+                {
+                    throw createLegacyEmailUniqueViolation('users_email_lookup_digest_unique');
+                }
+            }
+
+            const protectedEmail = await piiConfig.port.protectAccountEmail({
+                email: normalizedPlaintext,
+                subjectId: data.emailSubjectId ?? undefined,
+            });
+            if (!isEmailPiiToken(protectedEmail.emailToken))
+            {
+                throw new PlaintextEmailDisallowedError();
+            }
+
+            return await this._create(users, {
+                ...data,
+                email: protectedEmail.emailToken,
+                emailLookupDigest: protectedEmail.lookupDigest,
+                emailSubjectId: protectedEmail.subjectId,
+            });
+        }, { context: 'auth:users-create-pii' });
     }
 
     /**
@@ -822,19 +1090,104 @@ export class UsersRepository extends AccountStateRepository
      */
     async fillEmailIfUnheld(id: number, email: string): Promise<boolean>
     {
+        const piiConfig = getIdentityPiiConfig();
+        if (!piiConfig)
+        {
+            const normalizedEmail = normalizeEmail(email);
+            const holder = alias(users, 'holder');
+            const filled = await this.db
+                .update(users)
+                .set({ email: normalizedEmail, emailVerifiedAt: new Date() })
+                .where(and(
+                    eq(users.id, id),
+                    isNull(users.email),
+                    notExists(this.db.select({ id: holder.id }).from(holder).where(foldedEmailEquals(normalizedEmail, holder.email))),
+                ))
+                .returning({ id: users.id });
+
+            return filled.length > 0;
+        }
+
+        const [current] = await this.db
+            .select({ email: users.email, emailSubjectId: users.emailSubjectId })
+            .from(users)
+            .where(eq(users.id, id))
+            .limit(1);
+
+        if (!current || current.email !== null)
+        {
+            return false;
+        }
+
         const normalizedEmail = normalizeEmail(email);
+        const lookupDigest = await safeLookupDigestForAuthEmail(normalizedEmail);
+        if (!lookupDigest)
+        {
+            return false;
+        }
+
+        if (!piiConfig.strictTokenOnly)
+        {
+            const [k1, k2] = advisoryLockKeysFromDigest(lookupDigest);
+            await this.db.execute(sql`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`);
+        }
+
         const holder = alias(users, 'holder');
+        const holderPredicate = identityPiiEmailWhere(
+            normalizedEmail,
+            lookupDigest,
+            piiConfig.strictTokenOnly,
+            { email: holder.email, emailLookupDigest: holder.emailLookupDigest },
+        );
+
+        const existingHolder = await this.db
+            .select({ id: holder.id })
+            .from(holder)
+            .where(holderPredicate)
+            .limit(1);
+
+        if (existingHolder.length > 0)
+        {
+            return false;
+        }
+
+        const protectedEmail = await piiConfig.port.protectAccountEmail({
+            email: normalizedEmail,
+            subjectId: current.emailSubjectId ?? undefined,
+        });
+        if (!isEmailPiiToken(protectedEmail.emailToken))
+        {
+            throw new PlaintextEmailDisallowedError();
+        }
+
         const filled = await this.db
             .update(users)
-            .set({ email: normalizedEmail, emailVerifiedAt: new Date() })
+            .set({
+                email: protectedEmail.emailToken,
+                emailLookupDigest: protectedEmail.lookupDigest,
+                emailSubjectId: protectedEmail.subjectId,
+                emailVerifiedAt: new Date(),
+            })
             .where(and(
                 eq(users.id, id),
                 isNull(users.email),
-                notExists(this.db.select({ id: holder.id }).from(holder).where(foldedEmailEquals(normalizedEmail, holder.email))),
+                notExists(this.db.select({ id: holder.id }).from(holder).where(holderPredicate)),
             ))
             .returning({ id: users.id });
 
         return filled.length > 0;
+    }
+
+    /**
+     * Record `emailSubjectId` onto an account locked by the caller when `users.email_subject_id` is still null
+     * (e.g., an OAuth account whose `users.email` is null while `user_social_accounts.provider_email` is protected).
+     */
+    async setEmailSubjectIdIfNull(id: number, emailSubjectId: string): Promise<void>
+    {
+        await this.db
+            .update(users)
+            .set({ emailSubjectId })
+            .where(and(eq(users.id, id), isNull(users.emailSubjectId)));
     }
 
     /**
@@ -856,11 +1209,104 @@ export class UsersRepository extends AccountStateRepository
             throw new Error('users.deletion is written by setAccountDeletion, not updateById');
         }
 
-        // `'email' in data` rather than a truthiness check: setting it to null
-        // (unlinking an address) is a real update and must not be dropped.
-        const patch = 'email' in data
-            ? { ...data, email: normalizeOptionalEmail(data.email) }
-            : data;
+        const piiConfig = getIdentityPiiConfig();
+        let patch: UserUpdate;
+
+        if (!('email' in data))
+        {
+            patch = data;
+        }
+        else if (!piiConfig)
+        {
+            // `'email' in data` rather than a truthiness check: setting it to null
+            // (unlinking an address) is a real update and must not be dropped.
+            patch = { ...data, email: normalizeOptionalEmail(data.email) };
+        }
+        else if (data.email === null || data.email === undefined)
+        {
+            patch = {
+                ...data,
+                email: null,
+                emailLookupDigest: null,
+            };
+        }
+        else if (isEmailPiiToken(data.email))
+        {
+            if (!data.emailLookupDigest)
+            {
+                throw new PlaintextEmailDisallowedError('Identity PII email token write requires emailLookupDigest');
+            }
+            patch = data;
+        }
+        else
+        {
+            const rawPlaintext = data.email;
+            const normalizedPlaintext = normalizeEmail(rawPlaintext);
+            const precomputedDigest = await piiConfig.port.lookupDigestForAuthEmail(normalizedPlaintext);
+
+            return await runInTransaction(async () =>
+            {
+                let existingSubjectId = data.emailSubjectId;
+                if (existingSubjectId === undefined)
+                {
+                    const [current] = await this.db
+                        .select({ emailSubjectId: users.emailSubjectId })
+                        .from(users)
+                        .where(eq(users.id, id))
+                        .limit(1);
+                    if (!current)
+                    {
+                        return null;
+                    }
+                    existingSubjectId = current.emailSubjectId ?? null;
+                }
+
+                // Canonical lock order matching create / fillEmailIfUnheld:
+                // users row lock (caller) -> digest advisory lock -> custody:subject:<subjectId>
+                if (!piiConfig.strictTokenOnly)
+                {
+                    const [k1, k2] = advisoryLockKeysFromDigest(precomputedDigest);
+                    await this.db.execute(sql`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`);
+
+                    const legacyCollision = await this.db
+                        .select({ id: users.id })
+                        .from(users)
+                        .where(and(
+                            sql`${users.id} <> ${id}`,
+                            isNull(users.emailLookupDigest),
+                            foldedEmailEquals(normalizedPlaintext),
+                        ))
+                        .limit(1);
+
+                    if (legacyCollision.length > 0)
+                    {
+                        throw createLegacyEmailUniqueViolation('users_email_lookup_digest_unique');
+                    }
+                }
+
+                const protectedEmail = await piiConfig.port.protectAccountEmail({
+                    email: normalizedPlaintext,
+                    subjectId: existingSubjectId ?? undefined,
+                });
+                if (!isEmailPiiToken(protectedEmail.emailToken))
+                {
+                    throw new PlaintextEmailDisallowedError();
+                }
+
+                const updated = await this.db
+                    .update(users)
+                    .set({
+                        ...data,
+                        email: protectedEmail.emailToken,
+                        emailLookupDigest: protectedEmail.lookupDigest,
+                        emailSubjectId: protectedEmail.subjectId,
+                    })
+                    .where(eq(users.id, id))
+                    .returning();
+
+                return updated[0] ?? null;
+            }, { context: 'auth:users-update-pii' });
+        }
 
         const result = await this.db
             .update(users)
@@ -869,6 +1315,144 @@ export class UsersRepository extends AccountStateRepository
             .returning();
 
         return result[0] ?? null;
+    }
+
+    /**
+     * Acquire transaction-scoped advisory lock on an email lookup digest (`pg_advisory_xact_lock`).
+     */
+    async acquireEmailDigestAdvisoryLock(lookupDigest: Buffer): Promise<void>
+    {
+        const [k1, k2] = advisoryLockKeysFromDigest(lookupDigest);
+        await this.db.execute(sql`SELECT pg_advisory_xact_lock(${k1}::int4, ${k2}::int4)`);
+    }
+
+    /**
+     * Stage 2 backfill helper: scrub synthetic `deleted-*@deleted.invalid` placeholders on
+     * anonymized rows (`deletion = 'deleted'`) to `email = null, email_lookup_digest = null, email_subject_id = null`.
+     */
+    async scrubDeletedSyntheticEmails(batchSize: number): Promise<number>
+    {
+        let total = 0;
+        const candidateCondition = sql`${users.deletion} = 'deleted' AND ${users.email} LIKE 'deleted-%@deleted.invalid'`;
+
+        for (;;)
+        {
+            const batch = this.db
+                .select({ id: users.id })
+                .from(users)
+                .where(candidateCondition)
+                .orderBy(users.id)
+                .limit(batchSize);
+
+            const scrubbed = await this.db
+                .update(users)
+                .set({ email: null, emailLookupDigest: null, emailSubjectId: null })
+                .where(inArray(users.id, batch))
+                .returning({ id: users.id });
+
+            total += scrubbed.length;
+            if (scrubbed.length < batchSize)
+            {
+                return total;
+            }
+        }
+    }
+
+    /**
+     * Stage 2 backfill helper: find case-insensitive conflict groups among unbackfilled plaintext `users.email` rows.
+     */
+    async findPlaintextEmailConflictGroups(): Promise<number[][]>
+    {
+        const rows = await this.db
+            .select({ ids: sql<number[]>`array_agg(${users.id} ORDER BY ${users.id})` })
+            .from(users)
+            .where(sql`${users.email} IS NOT NULL AND ${users.email} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$' AND NOT (${users.deletion} = 'deleted' AND ${users.email} LIKE 'deleted-%@deleted.invalid')`)
+            .groupBy(sql`lower(btrim(${users.email}))`)
+            .having(sql`count(*) > 1`);
+
+        return rows.map(row => row.ids.map(Number));
+    }
+
+    /**
+     * Stage 2 backfill helper: read a bounded batch of users whose `email` is non-null and not yet tokenized/digested.
+     */
+    async findUnbackfilledEmailBatch(
+        excludedIds: readonly number[],
+        batchSize: number,
+        afterId: number = 0,
+    ): Promise<Array<{ id: number; email: string; emailSubjectId: string | null }>>
+    {
+        const excludeClause = excludedIds.length > 0
+            ? sql` AND NOT (${users.id} = ANY(string_to_array(${excludedIds.join(',')}, ',')::bigint[]))`
+            : sql``;
+
+        return await this.db
+            .select({
+                id: users.id,
+                email: sql<string>`${users.email}`,
+                emailSubjectId: users.emailSubjectId,
+            })
+            .from(users)
+            .where(sql`${users.id} > ${afterId} AND ${users.email} IS NOT NULL AND (${users.email} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$' OR ${users.emailLookupDigest} IS NULL) AND NOT (${users.deletion} = 'deleted' AND ${users.email} LIKE 'deleted-%@deleted.invalid')${excludeClause}`)
+            .orderBy(users.id)
+            .limit(batchSize);
+    }
+
+    /**
+     * Stage 2 backfill helper: find an existing user holding `lookupDigest` (to isolate legacy-vs-token conflicts).
+     */
+    async findHolderIdsByLookupDigest(lookupDigest: Buffer): Promise<number[]>
+    {
+        const rows = await this.db
+            .select({ id: users.id })
+            .from(users)
+            .where(eq(users.emailLookupDigest, lookupDigest))
+            .orderBy(users.id);
+
+        return rows.map(row => Number(row.id));
+    }
+
+    /**
+     * Stage 2 backfill helper: write tokenized email conditionally where `users.email` still equals `expectedEmail`,
+     * under the caller's `lockAccount(id)`.
+     */
+    async backfillProtectedEmailRow(
+        id: number,
+        expectedEmail: string,
+        emailToken: string,
+        emailLookupDigest: Buffer,
+        emailSubjectId: string,
+    ): Promise<boolean>
+    {
+        const updated = await this.db
+            .update(users)
+            .set({
+                email: emailToken,
+                emailLookupDigest,
+                emailSubjectId,
+            })
+            .where(and(eq(users.id, id), eq(users.email, expectedEmail)))
+            .returning({ id: users.id });
+
+        return updated.length > 0;
+    }
+
+    /**
+     * Stage 3 verifier helper: count non-token emails and missing lookup digests on `spfn_auth.users`.
+     */
+    async countIdentityPiiEmailViolations(): Promise<{ plaintext: number; missingDigests: number }>
+    {
+        const [row] = await this.db
+            .select({
+                plaintext: sql<number>`count(*) filter (where ${users.email} is not null and ${users.email} !~ '^val_e_[0-9a-hjkmnp-tv-z]{26}$')`,
+                missingDigests: sql<number>`count(*) filter (where ${users.email} is not null and ${users.emailLookupDigest} is null)`,
+            })
+            .from(users);
+
+        return {
+            plaintext: Number(row?.plaintext ?? 0),
+            missingDigests: Number(row?.missingDigests ?? 0),
+        };
     }
 
     /**

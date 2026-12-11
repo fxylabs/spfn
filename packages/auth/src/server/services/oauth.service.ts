@@ -44,6 +44,13 @@ import { findStartCookies, legacyStartCookies } from '../lib/oauth/start-cookies
 import { assertSignInProvider, getOAuthEmailMatch, runBeforeRegister } from '../lib/config';
 import { resolveAppUrl } from '../lib/app-url';
 import { isChannelEnabled } from '../lib/channels-config';
+import { normalizeEmail } from '../helpers/email';
+import {
+    getIdentityPiiConfig,
+    isEmailPiiToken,
+    PlaintextEmailDisallowedError,
+    safeLookupDigestForAuthEmail,
+} from '../lib/identity-pii';
 import { uniqueViolationConstraint } from '../lib/unique-violation';
 import { type SocialProvider, type KeyAlgorithmType, type SessionBindingType } from '../types';
 import type { User } from '../entities/users';
@@ -278,6 +285,11 @@ export async function oauthCallbackService(
         codeVerifier: exchangeCodeVerifier(oauthProvider, stateData.codeVerifier),
     });
 
+    if (identity.email && getIdentityPiiConfig())
+    {
+        await safeLookupDigestForAuthEmail(identity.email);
+    }
+
     return await retryContendedSignIn(provider, () => runInTransaction(
         () => persistWebSignIn({ params, stateData, identity, tokens }),
         { context: 'auth:oauth-callback' },
@@ -300,6 +312,7 @@ export async function oauthCallbackService(
  */
 const SIGN_IN_PREMISE_CONSTRAINTS = new Set([
     'users_email_unique',
+    'users_email_lookup_digest_unique',
     'provider_user_unique_idx',
     'user_social_accounts_user_provider_unique_idx',
 ]);
@@ -890,11 +903,12 @@ export async function createOrLinkUser(
         : { userId: await registerOAuthUser(provider, identity, metadata, match.kind === 'none'), isNewUser: true };
 
     // 소셜 계정 생성 (native 흐름은 provider 토큰이 없어 null로 저장)
+    const storedProviderEmail = await resolveProviderEmailForStorage(userId, identity.email);
     const created = await socialAccountsRepository.createIfAbsent({
         userId,
         provider,
         providerUserId: identity.providerUserId,
-        providerEmail: identity.email,
+        providerEmail: storedProviderEmail,
         providerHandle: identity.handle ?? null,
         accessToken: tokens?.accessToken ?? null,
         refreshToken: tokens?.refreshToken ?? null,
@@ -909,6 +923,64 @@ export async function createOrLinkUser(
     await recordProviderName(userId, identity.name);
 
     return { userId, isNewUser };
+}
+
+/**
+ * Resolve `user_social_accounts.provider_email` for storage under the owning user's lock:
+ * - When `identityPii` is unconfigured: returns `identityEmail` unchanged.
+ * - When `identityPii` is configured: reuses `user.email` (`val_e_*`) if its `emailLookupDigest`
+ *   matches `identityEmail`; otherwise protects `identityEmail` under `user.emailSubjectId`
+ *   and records `emailSubjectId` onto `users` if it was null so purge destroys it too.
+ */
+export async function resolveProviderEmailForStorage(
+    userId: number,
+    identityEmail: string | null,
+): Promise<string | null>
+{
+    if (!identityEmail)
+    {
+        return null;
+    }
+
+    const piiConfig = getIdentityPiiConfig();
+    if (!piiConfig)
+    {
+        return identityEmail;
+    }
+
+    const user = await usersRepository.findByIdOnPrimary(userId);
+    if (!user || user.deletion === 'deleted')
+    {
+        return null;
+    }
+
+    const identityDigest = await safeLookupDigestForAuthEmail(identityEmail);
+
+    if (
+        isEmailPiiToken(user.email)
+        && user.emailLookupDigest
+        && identityDigest
+        && Buffer.compare(user.emailLookupDigest, identityDigest) === 0
+    )
+    {
+        return user.email;
+    }
+
+    const protectedProvider = await piiConfig.port.protectAccountEmail({
+        email: normalizeEmail(identityEmail),
+        subjectId: user.emailSubjectId ?? undefined,
+    });
+    if (!isEmailPiiToken(protectedProvider.emailToken))
+    {
+        throw new PlaintextEmailDisallowedError();
+    }
+
+    if (!user.emailSubjectId)
+    {
+        await usersRepository.setEmailSubjectIdIfNull(userId, protectedProvider.subjectId);
+    }
+
+    return protectedProvider.emailToken;
 }
 
 /**
@@ -960,8 +1032,12 @@ async function attachByEmail(userId: number, identity: NormalizedIdentity): Prom
     }
 
     const existingUser = await usersRepository.lockAccount(userId);
+    if (!existingUser || existingUser.deletion === 'deleted')
+    {
+        throw new StaleAccountLockError();
+    }
 
-    if (existingUser && !existingUser.emailVerifiedAt)
+    if (!existingUser.emailVerifiedAt)
     {
         await usersRepository.updateById(userId, {
             emailVerifiedAt: new Date(),

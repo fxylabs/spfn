@@ -14,14 +14,21 @@
 
 import { text, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import { id, timestamps, utcTimestamp } from '@spfn/core/db';
+import { bytea } from './custom-types';
 import { authSchema } from './schema';
 
 export const signupLinkTokens = authSchema.table('signup_link_tokens',
     {
         id: id(),
 
-        // Normalized email address the link was issued for
+        // Normalized email address (or val_e_* token when identityPii is configured) the link was issued for
         email: text('email').notNull(),
+
+        // Keyed HMAC lookup digest for email when identityPii is configured
+        emailLookupDigest: bytea('email_lookup_digest'),
+
+        // Ephemeral custody subject identifier owning this signup link's email token
+        emailSubjectId: text('email_subject_id'),
 
         // SHA-256 of the emailed token, base64url
         // The token itself (32 random bytes) is never stored
@@ -69,6 +76,7 @@ export const signupLinkTokens = authSchema.table('signup_link_tokens',
 
         // Supersede-on-resend scans the live rows for one address
         index('signup_link_email_idx').on(table.email, table.expiresAt),
+        index('signup_link_email_digest_idx').on(table.emailLookupDigest, table.expiresAt),
     ],
 );
 

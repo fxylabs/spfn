@@ -110,10 +110,11 @@ export default defineServerConfig()
 
 One rule for every object of options the app hands this package — `createAuthLifecycle(options)`
 and each object inside it (`deletion`, `deviceAuth`, `deviceLink`, `authorizationServer`,
-`channels`, `secondFactor`, `signIn`, `passwordChange`, `passkey`, `password`, `oneTimeToken`),
+`channels`, `secondFactor`, `signIn`, `passwordChange`, `passkey`, `password`, `oneTimeToken`,
+`identityPii`),
 `initializeAuth` with each record in `roles` and `permissions`, `initOneTimeTokenManager`,
 `createAuthJobRouter`, `configureAuth` with `csrf`, `oauthProviders`, each provider's policy,
-`oauthLink` and each `recentAuth`, each entry given to `defineUserSettings` and
+`oauthLink`, `identityPii` and each `recentAuth`, `backfillIdentityPiiEmails`, each entry given to `defineUserSettings` and
 `defineProfileFields`, the middleware options of `signedTokenAuth`, `opsOrUser` and `roleGuard`,
 `createRevokeAllLink`'s options, `registerMachineVerifier`'s `match`, and from
 `@spfn/auth/client-proof` the options of `ClientProofState`, `createClientProofDevHandler` and
@@ -9870,6 +9871,78 @@ The fix is in the message: register the router, or say `inline` if sending on th
 you want. Only a missing queue falls back — every other enqueue failure, a database outage above
 all, surfaces (or, for a call inside a transaction, is logged after the commit), because falling
 back on those would hide the outage behind mail that still gets through.
+
+## Email PII custody port (`identityPii`)
+
+Unconfigured (the default), email addresses are normalized and stored in plaintext across `spfn_auth`
+tables. Passing `identityPii` (`IdentityPiiPort | IdentityPiiConfig`) to `createAuthLifecycle`,
+`configureAuth`, or `configureIdentityPii` delegates email encryption, opaque tokenization, keyed
+lookup digests, outbound-send decryption, and subject destruction to an external personal-data
+custody adapter (for example `@spfn/custody/auth`'s `createCustodyAuthAdapter`) with **zero**
+runtime or peer dependency in `@spfn/auth`:
+
+```typescript
+import { defineServerConfig } from '@spfn/core/server';
+import {
+    createAuthLifecycle,
+    backfillIdentityPiiEmails,
+    verifyIdentityPiiZeroPlaintext,
+    type IdentityPiiConfig,
+    type IdentityPiiPort,
+} from '@spfn/auth/server';
+import { appRouter } from './router';
+
+const identityPii: IdentityPiiConfig = {
+    port: custodyAuthAdapter satisfies IdentityPiiPort,
+    strictTokenOnly: false,      // Stage 1–2 default; set true at Stage 3 cutover
+    autoBackfillOnBoot: true,    // Stage 2 online backfill in afterInfrastructure (default true)
+    backfillBatchSize: 100,      // integer 1..1000 (default 100; validated eagerly via RangeError)
+};
+
+export default defineServerConfig()
+    .port(8790)
+    .routes(appRouter)
+    .lifecycle(createAuthLifecycle({ identityPii }))
+    .build();
+```
+
+### What is stored when `identityPii` is configured
+
+- **Account-scoped tables** — `users` (`email` holds an opaque `val_e_*` token, `email_lookup_digest`
+  holds the keyed HMAC digest with a partial unique index where `deletion IS DISTINCT FROM 'deleted'`,
+  `email_subject_id` holds the permanent custody subject id), `user_social_accounts` (`provider_email`
+  stored as `val_e_*` under the owning account's `email_subject_id`), `password_reset_tokens` (`email`
+  stored as `val_e_*`), and `mfa_challenges` (`login_event.email` stored as `val_e_*`).
+- **Ephemeral & target-keyed tables** — `verification_codes` (`target` = `val_e_*`,
+  `target_lookup_digest`, ephemeral `target_subject_id` with `retentionUntil`), `signup_link_tokens`
+  (`email` = `val_e_*`, `email_lookup_digest`, ephemeral `email_subject_id`, destroyed on signup
+  completion), `user_invitations` (`email` = `val_e_*`, `email_lookup_digest`, ephemeral
+  `email_subject_id`, destroyed on accept, cancel, delete, or resend), and `account_exists_notices`
+  (`target` = `'ed1:' + lookupDigest.toString('hex')`).
+- **Non-table surfaces** — `auth.link-mail` job payloads carry only `rowId` (or `val_e_*` for
+  `account-exists`), `verificationToken` JWT claims carry `ed1:<hex>`, rate-limit dimensions hash
+  email inputs with keyed HMAC-SHA256 (`*-h1:<hmac>`), outbound mail opens the token at send time via
+  `openAccountEmailForSend(token, { recordSend: true, reason })`, and account purge (`anonymize` or
+  `hard-delete`) destroys both the account's `email_subject_id` and any target-keyed ephemeral
+  subjects inside the purge transaction.
+
+### Zero-downtime 3-stage migration
+
+1. **Stage 1 — Dual-read + token-write (`strictTokenOnly: false`)**: New and updated rows write
+   `val_e_*` tokens and lookup digests, while lookups match `lookup_digest` or fall back to folded
+   legacy rows where `lookup_digest IS NULL` (serialized by digest advisory locks against concurrent
+   duplicates).
+2. **Stage 2 — Online batched backfill (`autoBackfillOnBoot: true` or `backfillIdentityPiiEmails({ batchSize, force })`)**:
+   Tokenizes legacy rows across all 8 email-bearing tables in bounded transactional batches, scrubs
+   `deleted-*@deleted.invalid` placeholders on anonymized rows to `NULL` without creating custody
+   subjects, isolates case-insensitive duplicate `users` groups by numeric `userIds` only (never
+   logging addresses), and records `IDENTITY_PII_EMAIL_BACKFILL_METADATA_KEY`
+   (`'auth:identity_pii_email_backfill' = 'done'`) in `spfn_auth.auth_metadata` once zero conflicts
+   and zero plaintext/missing-digest rows remain.
+3. **Stage 3 — Strict token-only cutover (`strictTokenOnly: true`)**: Confirm
+   `(await verifyIdentityPiiZeroPlaintext()).ok === true`, then deploy with `strictTokenOnly: true`.
+   Legacy plaintext fallback predicates are disabled and any non-token stored email throws
+   `PlaintextEmailDisallowedError` without quoting the stored value.
 
 ## Logging (`authLogger`)
 

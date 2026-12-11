@@ -254,6 +254,18 @@ export {
 export { normalizeStoredEmails } from './email-normalization.service';
 export type { EmailNormalizationResult } from './email-normalization.service';
 
+// Identity PII zero-dependency migration & Stage 3 zero-plaintext verifier (#523)
+export {
+    backfillIdentityPiiEmails,
+    verifyIdentityPiiZeroPlaintext,
+    IDENTITY_PII_EMAIL_BACKFILL_METADATA_KEY,
+} from './identity-pii-migration.service';
+export type {
+    BackfillIdentityPiiEmailsOptions,
+    IdentityPiiBackfillResult,
+    IdentityPiiZeroPlaintextReport,
+} from './identity-pii-migration.service';
+
 // Permission Service
 export {
     getUserPermissions,

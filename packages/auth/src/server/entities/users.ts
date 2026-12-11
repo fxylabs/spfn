@@ -14,8 +14,9 @@
 
 import { ACCOUNT_DELETION_STATES, SESSION_BINDINGS, USER_STATUSES } from '../types';
 import { sql } from 'drizzle-orm';
-import { text, boolean, index, integer, uuid } from 'drizzle-orm/pg-core';
+import { text, boolean, index, integer, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { id, timestamps, enumText, utcTimestamp, foreignKey, softDelete } from '@spfn/core/db';
+import { bytea } from './custom-types';
 import { roles } from './roles';
 import { authSchema } from './schema';
 
@@ -28,9 +29,15 @@ export const users = authSchema.table('users',
         // Never expose internal bigserial ID externally
         publicId: uuid('public_id').notNull().unique().defaultRandom(),
 
-        // Email address (unique identifier)
+        // Email address (unique identifier, or opaque val_e_* token when identityPii is configured)
         // Used for: login, password reset, notifications
         email: text('email').unique(),
+
+        // Keyed HMAC lookup digest for exact email matching when identityPii is configured
+        emailLookupDigest: bytea('email_lookup_digest'),
+
+        // Custody / identity PII subject identifier owning this account's email token(s)
+        emailSubjectId: text('email_subject_id'),
 
         // Phone number in E.164 international format
         // Format: +[country code][number] (e.g., +821012345678)
@@ -127,6 +134,7 @@ export const users = authSchema.table('users',
         // Indexes for query optimization
         index('users_public_id_idx').on(table.publicId),
         index('users_email_idx').on(table.email),
+        uniqueIndex('users_email_lookup_digest_unique').on(table.emailLookupDigest),
         // The folded form, for lookups that must find an address whatever case
         // it was stored in. Not unique: an install can still hold rows that
         // differ only by case (the boot backfill leaves those to the operator),

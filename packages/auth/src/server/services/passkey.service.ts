@@ -35,6 +35,7 @@ import {
 } from '@spfn/auth/errors';
 import { authLogger } from '../logger';
 import { getPasskeyConfig, isSignInProvider, type PasskeyConfig } from '../lib/config';
+import { resolveStoredEmailPlaintext } from '../lib/identity-pii';
 import {
     challengeIsLive,
     liveChallenge,
@@ -411,9 +412,11 @@ function userHandleOf(user: User): Uint8Array
 }
 
 /** What the authenticator's prompt shows so the owner knows which account this is. */
-function displayNameOf(user: User): string
+async function resolveDisplayNameOf(user: User): Promise<string>
 {
-    return user.email || user.username || user.phone || user.publicId;
+    const email = await resolveStoredEmailPlaintext(user.email, { recordSend: false });
+
+    return email || user.username || user.phone || user.publicId;
 }
 
 export interface StartPasskeyEnrollmentParams
@@ -460,6 +463,7 @@ export async function startPasskeyEnrollmentService(
     }
 
     const live = await passkeysRepository.listLiveByUserId(params.userId);
+    const displayName = await resolveDisplayNameOf(user);
 
     return await buildRegistrationOptions({
         config: getPasskeyConfig(),
@@ -469,8 +473,8 @@ export async function startPasskeyEnrollmentService(
             passwordProvenAt,
         ),
         userHandle: userHandleOf(user),
-        userName: displayNameOf(user),
-        userDisplayName: displayNameOf(user),
+        userName: displayName,
+        userDisplayName: displayName,
         excludeCredentials: live.map(row => ({
             credentialId: row.credentialId,
             transports: row.transports,

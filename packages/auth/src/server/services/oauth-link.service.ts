@@ -52,9 +52,11 @@ import type { AdmissionRefusal, PrincipalCredential } from './admission.service'
 import {
     identifyWithProvider,
     requireEnabledProvider,
+    resolveProviderEmailForStorage,
     socialAccountConflict,
     tokenExpiryDate,
 } from './oauth.service';
+import { getIdentityPiiConfig, safeLookupDigestForAuthEmail } from '../lib/identity-pii';
 
 export interface StartOAuthLinkParams
 {
@@ -204,6 +206,10 @@ export async function oauthLinkCallbackService(params: OAuthLinkCallbackParams):
         state: params.state,
         codeVerifier: exchangeCodeVerifier(oauthProvider, params.link.codeVerifier),
     });
+    if (identity.email && getIdentityPiiConfig())
+    {
+        await safeLookupDigestForAuthEmail(identity.email);
+    }
     const userId = Number(params.link.userId);
 
     return await runInTransaction(async () =>
@@ -278,11 +284,12 @@ async function attachIdentity(
         return owner.userId === userId ? await refreshLink(owner, identity, tokens) : 'linked_elsewhere';
     }
 
+    const storedProviderEmail = await resolveProviderEmailForStorage(userId, identity.email);
     const created = await socialAccountsRepository.createIfAbsent({
         userId,
         provider,
         providerUserId: identity.providerUserId,
-        providerEmail: identity.email,
+        providerEmail: storedProviderEmail,
         providerHandle: identity.handle ?? null,
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken ?? null,
